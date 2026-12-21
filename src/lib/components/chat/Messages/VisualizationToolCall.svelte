@@ -66,6 +66,10 @@
 	$: accepted = acceptedResult(result);
 	$: enabled = allowEmbeds && !compactPreview;
 	$: execute = $settings?.iframeSandboxAllowScripts ?? true;
+	$: sandbox =
+		($settings?.iframeSandboxAllowDownloads ?? true)
+			? 'allow-scripts allow-downloads'
+			: 'allow-scripts';
 	$: finalKey = accepted && args ? JSON.stringify([args.html, args.libraries, execute]) : '';
 	$: if (submittedKey && submittedKey !== finalKey) {
 		submittedKey = '';
@@ -88,7 +92,7 @@
 				getComputedStyle(document.documentElement).getPropertyValue('--app-text-scale').trim() ||
 				'1',
 			language: language || document.documentElement.lang || navigator.language,
-			direction: $i18n.dir?.() ?? document.documentElement.dir ?? 'ltr',
+			direction: document.documentElement.dir || 'ltr',
 			reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches
 		};
 	}
@@ -292,12 +296,13 @@
 		</div>
 	{/if}
 	{#if enabled}
-		{#key `${chatId}:${messageId}:${frameRevision}`}
+		<!-- Sandbox permissions only take effect when the iframe loads. -->
+		{#key [chatId, messageId, frameRevision, sandbox]}
 			<iframe
 				use:mountFrame
 				{srcdoc}
 				{title}
-				sandbox="allow-scripts"
+				{sandbox}
 				referrerpolicy="no-referrer"
 				class="block w-full border-0"
 			></iframe>
@@ -309,7 +314,7 @@
 			{runtimeError || $i18n.t('Visualization arguments are incomplete or invalid.')}
 		</p>
 	{:else if enabled && !initialized}
-		<p role="status" class="mt-1 text-xs text-gray-500">
+		<p role="status" class="mt-1 text-xs text-base-500">
 			{messageDone && !accepted
 				? $i18n.t('Visualization incomplete.')
 				: accepted
@@ -317,7 +322,7 @@
 					: $i18n.t('Drawing preview…')}
 		</p>
 	{:else if enabled && !execute}
-		<p class="mt-1 text-xs text-gray-500">{$i18n.t('Interactive scripts are disabled.')}</p>
+		<p class="mt-1 text-xs text-base-500">{$i18n.t('Interactive scripts are disabled.')}</p>
 	{/if}
 </section>
 

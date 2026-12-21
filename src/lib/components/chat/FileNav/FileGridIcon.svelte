@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { TerminalTarget } from '$lib/apis/terminal';
-	export let target: TerminalTarget | null = null;
-	import { downloadFileBlob, type FileEntry } from '$lib/apis/terminal';
+	import type { MachineTarget } from '$lib/apis/machines';
+	export let target: MachineTarget | null = null;
+	import { downloadFileBlob, type FileEntry } from '$lib/apis/machines';
 	import { fileIconName } from './fileIcon';
 	import Icon from './Icon.svelte';
 
@@ -16,7 +16,7 @@
 
 	const observeImage = (node: HTMLElement) => {
 		const extension = entry.name.split('.').pop()?.toLowerCase() ?? '';
-		// shortcut: Bound automatic downloads until the terminal provides resized thumbnails.
+		// shortcut: Bound automatic downloads until the machine provides resized thumbnails.
 		if (
 			entry.type !== 'file' ||
 			!target?.baseUrl ||
@@ -83,22 +83,21 @@
 		</svg>
 	{:else}
 		<span
-			class="relative flex h-10 w-8 items-center justify-center rounded-md border border-gray-200 bg-white dark:border-gray-600 dark:bg-gray-800"
+			class="relative flex h-10 w-8 items-center justify-center rounded-md border border-base-200 bg-base-0 dark:border-base-600 dark:bg-base-800"
 		>
 			<span
-				class="absolute right-0 top-0 h-2.5 w-2.5 rounded-bl border-b border-l border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-700"
+				class="absolute end-0 top-0 h-2.5 w-2.5 rounded-es border-b border-s border-base-200 bg-base-50 dark:border-base-600 dark:bg-base-700"
 			></span>
 			<Icon
 				name={iconName}
-				size={20}
 				strokeWidth={1.2}
-				class={['image', 'svg-format', 'play', 'speaker'].includes(iconName)
+				class="size-5 {['image', 'svg-format', 'play', 'speaker'].includes(iconName)
 					? 'text-violet-500 dark:text-violet-300'
 					: ['pdf-logo', 'pptx-logo'].includes(iconName)
 						? 'text-rose-500 dark:text-rose-300'
 						: ['xlsx-logo', 'csv-logo'].includes(iconName)
 							? 'text-emerald-600 dark:text-emerald-400'
-							: 'text-slate-500 dark:text-slate-300'}
+							: 'text-slate-500 dark:text-slate-300'}"
 			/>
 		</span>
 	{/if}

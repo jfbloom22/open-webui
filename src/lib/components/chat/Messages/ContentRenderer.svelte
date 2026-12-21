@@ -6,7 +6,8 @@
 		selectedComment
 	} from '$lib/components/comments/anchors';
 	import { config, user, mobile, settings, showEmbeds } from '$lib/stores';
-	import { onDestroy, onMount, tick, getContext } from 'svelte';
+	import { onDestroy, onMount, tick, getContext, setContext } from 'svelte';
+	import { writable } from 'svelte/store';
 	const i18n = getContext('i18n');
 
 	import Markdown from './Markdown.svelte';
@@ -14,6 +15,7 @@
 	import { getOutputText } from './structuredOutput';
 	import FloatingButtons from '../ContentRenderer/FloatingButtons.svelte';
 	import { createMessagesList, replaceOutsideCode } from '$lib/utils';
+	import { getCitations } from '$lib/utils/citations';
 
 	/**
 	 * Extracts all top-level <details>...</details> blocks from content,
@@ -90,15 +92,21 @@
 	export let topPadding = false;
 	export let allowEmbeds = false;
 	export let allowToolApproval = false;
+	/** @type {number | null} */
+	export let responseStartedAt = null;
+	/** @type {number | null} */
+	export let responseEndedAt = null;
 
 	export let onSave = (e) => {};
 	export let onSourceClick = (e) => {};
 	export let onTaskClick = (e) => {};
 	export let onToolCallResolved = (e) => {};
 	export let onSetInputText = (text) => {};
-	/** Opens the chat's artifacts; null where messages render outside a chat. */
+	/** Opens the chat's preview; null where messages render outside a chat. */
 	/** @type {((code?: string) => void) | null} */
-	export let onOpenArtifacts = null;
+	export let onOpenPreview = null;
+	/** @type {((path: string) => void) | null} */
+	export let onOpenPath = null;
 
 	/** @type {HTMLDivElement | undefined} */
 	let contentContainerElement;
@@ -110,31 +118,19 @@
 	let usingFloatingButtons = false;
 
 	let sourceIds = [];
+	/** @type {import('svelte/store').Writable<any[]>} */
+	const citations = writable([]);
+	setContext('citations', citations);
 	$: getSourceIds(sources);
 
 	const getSourceIds = (sources) => {
+		const showCitations = model?.info?.meta?.capabilities?.citations ?? true;
+		const sourceCitations = getCitations(sources);
+		citations.set(showCitations ? sourceCitations : []);
+		// Titles by citation number; numbers are shared across the chat, so there can be gaps.
 		const result = [];
-		const seenIds = new Set();
-		for (const source of sources ?? []) {
-			for (let index = 0; index < (source.document ?? []).length; index++) {
-				if (model?.info?.meta?.capabilities?.citations == false) {
-					result.push('N/A');
-					continue;
-				}
-				const metadata = source.metadata?.[index];
-				const id = metadata?.source ?? source?.source?.id ?? 'N/A';
-				if (seenIds.has(id)) {
-					continue;
-				}
-				seenIds.add(id);
-				if (metadata?.name) {
-					result.push(metadata.name);
-				} else if (id.startsWith('http://') || id.startsWith('https://')) {
-					result.push(id);
-				} else {
-					result.push(source?.source?.name ?? id);
-				}
-			}
+		for (const citation of sourceCitations) {
+			result[citation.number - 1] = showCitations ? citation.title : 'N/A';
 		}
 		sourceIds = result;
 	};
@@ -152,7 +148,7 @@
 	// The final code fence can render after the response is marked done.
 	let hasStreamed = !done;
 	$: if (!done) hasStreamed = true;
-	const seenArtifactIds = new Set();
+	const seenPreviewIds = new Set();
 	/** @type {ReturnType<typeof selectedComment>} */
 	let commentSelection = null;
 
@@ -165,16 +161,16 @@
 		) => {
 			const { lang = '', raw = '', text: code = '' } = token;
 			const normalizedLang = lang.toLowerCase();
-			const isArtifact =
+			const isPreview =
 				['html', 'svg'].includes(normalizedLang) ||
 				(normalizedLang === 'xml' && code.toLowerCase().includes('<svg'));
-			const artifactId = codeBlockId || `${normalizedLang}:${raw}`;
-			if (!isArtifact || !hasClosingCodeFence(raw) || seenArtifactIds.has(artifactId)) return;
+			const previewId = codeBlockId || `${normalizedLang}:${raw}`;
+			if (!isPreview || !hasClosingCodeFence(raw) || seenPreviewIds.has(previewId)) return;
 			// Restored blocks are seen too, so continuing a response cannot reopen them.
-			seenArtifactIds.add(artifactId);
+			seenPreviewIds.add(previewId);
 
 			if (
-				onOpenArtifacts &&
+				onOpenPreview &&
 				hasStreamed &&
 				(content !== initialContent || getOutputText(output) !== initialOutputText) &&
 				($settings?.detectArtifacts ?? true) &&
@@ -182,7 +178,7 @@
 				!$mobile
 			) {
 				await tick();
-				onOpenArtifacts();
+				onOpenPreview();
 			}
 		}
 	);
@@ -190,7 +186,7 @@
 	const previewHandler = /** @type {any} */ (
 		async (/** @type {string} */ value) => {
 			showEmbeds.set(false);
-			onOpenArtifacts?.(value);
+			onOpenPreview?.(value);
 		}
 	);
 
@@ -241,6 +237,7 @@
 	};
 
 	const keydownHandler = (e) => {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === 'Escape') {
 			closeFloatingButtons();
 		}
@@ -296,6 +293,8 @@
 			{done}
 			{allowEmbeds}
 			{allowToolApproval}
+			{responseStartedAt}
+			{responseEndedAt}
 			{editCodeBlock}
 			{topPadding}
 			{sourceIds}
@@ -307,6 +306,7 @@
 			{onSave}
 			onUpdate={markdownUpdateHandler}
 			onPreview={previewHandler}
+			{onOpenPath}
 		/>
 	{:else if $settings?.renderMarkdownInAssistantMessages ?? true}
 		<div
@@ -317,7 +317,7 @@
 				target_type: 'chat_message',
 				target_id: messageId,
 				surface_id: 'content',
-				content_hash: contentHash(content ?? ''),
+				content_hash: () => contentHash(content ?? ''),
 				enabled: done && !compactPreview && !!chatId,
 				toolbar_id: floatingButtons ? `floating-buttons-${id}` : undefined
 			}}
@@ -327,6 +327,7 @@
 				{chatId}
 				{messageId}
 				content={formatMessageContent(content)}
+				{onOpenPath}
 				{model}
 				{save}
 				{preview}
@@ -373,7 +374,7 @@
 					target_type: 'chat_message',
 					target_id: messageId,
 					surface_id: 'content',
-					content_hash: contentHash(content ?? ''),
+					content_hash: () => contentHash(content ?? ''),
 					enabled: done && !compactPreview && !!chatId,
 					toolbar_id: floatingButtons ? `floating-buttons-${id}` : undefined
 				}}

@@ -3,7 +3,6 @@
 	import { page } from '$app/stores';
 	import { config, user, showTabs } from '$lib/stores';
 	import Annotation from '$lib/components/icons/Annotation.svelte';
-	import CommentHighlights from './CommentHighlights.svelte';
 	import { selectedComment, commentSelectionDraft } from './anchors';
 	import { toast } from 'svelte-sonner';
 	import { positionSelectionToolbar } from '$lib/utils/selectionToolbar';
@@ -70,6 +69,7 @@
 />
 <svelte:window
 	on:keydown={(event) => {
+		if (event.isComposing || event.keyCode === 229) return;
 		if (event.key === 'Escape') {
 			if (
 				($showTabs === 'comments' || typeof $showTabs === 'object') &&
@@ -81,13 +81,15 @@
 	}}
 />
 {#if commentsAllowed}
-	{#key account}<CommentHighlights />{/key}
+	{#await import('./CommentHighlights.svelte') then { default: CommentHighlights }}
+		{#key account}<CommentHighlights />{/key}
+	{/await}
 	{#if selection && !selection.options.toolbar_id}
 		<button
 			bind:this={selectionButton}
 			use:positionSelectionToolbar={selection.range}
 			type="button"
-			class="fixed z-9999 min-h-9 sm:min-h-0 flex items-center gap-1 rounded-xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-850 px-2 py-1 text-xs shadow-xl"
+			class="fixed z-9999 min-h-9 sm:min-h-0 flex items-center gap-1 rounded-xl border border-base-100 dark:border-base-800 bg-base-0 dark:bg-base-850 px-2 py-1 text-xs shadow-xl"
 			on:mousedown|preventDefault
 			disabled={preparing}
 			on:click={commentSelection}><Annotation className="size-3" />{$i18n.t('Comment')}</button
