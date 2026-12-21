@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { flyAndScale } from '$lib/utils/transitions';
 	import { fade, fly, slide } from 'svelte/transition';
 	import * as FocusTrap from 'focus-trap';
-	import { settings } from '$lib/stores';
+	import { mobile, settings } from '$lib/stores';
 	import { matchKeybinding, Shortcut } from '$lib/shortcuts';
 
 	export let show = false;
@@ -22,6 +23,7 @@
 	let focusTrap: FocusTrap.FocusTrap | null = null;
 
 	const handleKeyDown = (event: KeyboardEvent) => {
+		if (event.isComposing || event.keyCode === 229) return;
 		if (
 			(event.key === 'Escape' ||
 				($settings?.keyboardShortcuts !== false &&
@@ -56,8 +58,11 @@
 	$: if (show && modalElement) {
 		if (modalElement.parentElement !== document.body) document.body.appendChild(modalElement);
 		if (!focusTrap) {
+			const isMobile = get(mobile);
 			focusTrap = FocusTrap.createFocusTrap(modalElement, {
 				escapeDeactivates: false,
+				returnFocusOnDeactivate: !isMobile,
+				initialFocus: isMobile ? modalElement : undefined,
 				allowOutsideClick: true,
 				fallbackFocus: modalElement
 			});
@@ -71,7 +76,9 @@
 					!modalElement.contains(e.target) &&
 					(e.type === 'pointerdown' ||
 						(e.target instanceof Element &&
-							e.target.closest('[role="menu"], [role="listbox"], [role="combobox"]')))
+							e.target.closest(
+								'[role="menu"], [role="listbox"], [role="combobox"], [data-dropdown]'
+							)))
 				) {
 					focusTrap.pause();
 				} else if (
@@ -129,19 +136,19 @@
 		role="dialog"
 		tabindex="-1"
 		data-swipe-panel={swipeSide}
-		class="modal fixed right-0 bottom-0 left-0 {zIndexClass} flex h-screen max-h-[100dvh] w-full justify-center overflow-hidden overscroll-contain {swipeSide
+		class="modal fixed end-0 bottom-0 start-0 {zIndexClass} flex h-screen max-h-[100dvh] w-full justify-center overflow-hidden overscroll-contain {swipeSide
 			? ''
-			: 'bg-black/60'}"
+			: 'bg-base-1000/60'}"
 		in:fly={{ y: swipeSide ? 0 : 100, duration: swipeSide ? 0 : 100 }}
 		on:mousedown={requestClose}
 	>
 		{#if swipeSide}
-			<div class="absolute inset-0 bg-black" style={backdropStyle}></div>
+			<div class="absolute inset-0 bg-base-1000" style={backdropStyle}></div>
 		{/if}
 		<div
 			class="{swipeSide
 				? 'relative'
-				: ''} mt-auto w-full bg-gray-50 dark:bg-gray-900 dark:text-gray-100 {className} scrollbar-hidden max-h-[100dvh] overflow-y-auto"
+				: ''} mt-auto w-full bg-base-50 dark:bg-base-900 dark:text-base-100 {className} scrollbar-hidden max-h-[100dvh] overflow-y-auto"
 			style={panelStyle}
 			on:mousedown={(e) => {
 				e.stopPropagation();

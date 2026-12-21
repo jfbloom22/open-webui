@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onMount, onDestroy } from 'svelte';
-	import { gitRequest } from '$lib/apis/terminal/git';
-	import type { TerminalTarget } from '$lib/apis/terminal';
+	import { gitRequest } from '$lib/apis/machines/git';
+	import type { MachineTarget } from '$lib/apis/machines';
 	import Icon from '../FileNav/Icon.svelte';
 	import GitDiff from './GitDiff.svelte';
 	import GitListDivider from './GitListDivider.svelte';
@@ -23,12 +23,13 @@
 		outcomeTone,
 		checksSummary,
 		checkPrompt,
+		noteLocation,
 		notePrompt,
 		feedbackPrompt,
 		conflictPrompt,
 		type Check
 	} from './gitPanel';
-	export let target: TerminalTarget;
+	export let target: MachineTarget;
 
 	export let directory: string;
 	export let branch: string;
@@ -39,6 +40,7 @@
 	export let maxListWidth = 240;
 	export let onResizeList: (width: number) => void = () => {};
 	export let onChange: () => void = () => {};
+	export let platform = 'GitHub';
 
 	// Drafts text into the chat composer; the chat actions are hidden without it.
 	export let onDraft: ((text: string) => void) | null = null;
@@ -59,15 +61,26 @@
 		author?: { login: string };
 		comments?: { id: string; body: string; author?: { login: string } }[];
 		reviews?: { id: string; body: string; state: string; author?: { login: string } }[];
+		reviewComments?: {
+			id: string;
+			body: string;
+			author?: { login: string };
+			path: string;
+			line: number | null;
+			startLine: number | null;
+		}[];
 		statusCheckRollup?: Check[];
 		updatedAt?: string;
 	};
 	const i18n = getContext<any>('i18n');
+	// Dynamic keys for i18next-parser.
+	// $i18n.t('No pull requests')
+	// $i18n.t('Create pull request')
 	let prs: PullRequest[] = [];
 	let selected: PullRequest | null = null;
 	let state = 'open';
 	let search = '';
-	// The search GitHub ran for the loaded list. Servers that can't search leave it empty.
+	// The search the host ran for the loaded list. Servers that can't search leave it empty.
 	let searched = '';
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 	let view: 'summary' | 'code' | 'checks' | 'activity' = 'summary';
@@ -115,7 +128,7 @@
 		approve: $i18n.t('Approve'),
 		'request-changes': $i18n.t('Request changes')
 	} as Record<string, string>;
-	// Filter what's loaded right away; GitHub's results replace it once they arrive.
+	// Filter what's loaded right away; the host's results replace it once they arrive.
 	$: filtered =
 		search.trim() === searched
 			? prs
@@ -127,9 +140,11 @@
 	$: failingChecks = (selected?.statusCheckRollup ?? []).filter(
 		(check) => checkOutcome(check) === 'fail'
 	);
-	$: feedback = [...(selected?.comments ?? []), ...(selected?.reviews ?? [])].filter((item) =>
-		item.body?.trim()
-	);
+	$: feedback = [
+		...(selected?.comments ?? []),
+		...(selected?.reviews ?? []),
+		...(selected?.reviewComments ?? [])
+	].filter((item) => item.body?.trim());
 
 	const label = (value = '') =>
 		({
@@ -250,7 +265,14 @@
 			comment = '';
 			onChange();
 			void load();
-			if (selected && action !== 'create') await select(selected, view);
+			if (selected && action !== 'create') {
+				const version = generation;
+				// Code and Checks load only their own data, so read the new state first.
+				const pr = ['code', 'checks'].includes(view)
+					? await request<PullRequest>('view', { number: String(selected.number) })
+					: selected;
+				if (version === generation) await select(pr, view);
+			}
 		} catch (reason) {
 			error = String(reason instanceof Error ? reason.message : reason);
 		} finally {
@@ -303,21 +325,30 @@
 		style:--git-list-width={`${listWidth}px`}
 	>
 		<div
-			class="flex min-w-0 items-center gap-1.5 h-7 pl-2.5 pr-1 shrink-0 border-b border-gray-100/50 dark:border-white/2"
+			class="flex min-w-0 items-center gap-1.5 h-7 ps-2.5 pe-1 shrink-0 border-b border-base-100/50 dark:border-base-0/2"
 		>
-			<Icon name="search" size={12} class="shrink-0 text-gray-300 dark:text-gray-600" /><input
-				class="min-w-0 flex-1 bg-transparent text-[0.6875rem] text-gray-700 dark:text-gray-300 placeholder:text-gray-400 dark:placeholder:text-gray-600 outline-none"
+			<div class="sr-only" aria-live="polite" aria-atomic="true">
+				{#if search.trim() && !listLoading}
+					{filtered.length === 0
+						? $i18n.t('No results found')
+						: filtered.length === 1
+							? $i18n.t('1 item')
+							: $i18n.t('{{count}} items', { count: filtered.length })}
+				{/if}
+			</div>
+			<Icon name="search" class="size-3 shrink-0 text-base-300 dark:text-base-600" /><input
+				class="min-w-0 flex-1 bg-transparent text-[0.6875rem] text-base-700 dark:text-base-300 placeholder:text-base-400 dark:placeholder:text-base-600 outline-none"
 				aria-label={$i18n.t('Search pull requests')}
 				placeholder={$i18n.t('Search pull requests')}
 				bind:value={search}
 			/>
 			<Dropdown align="end" closeOnSelect>
 				<button
-					class="flex shrink-0 items-center gap-1 h-6 px-1.5 rounded-md text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition-colors duration-75"
+					class="flex shrink-0 items-center gap-1 h-6 px-1.5 rounded-md text-base-400 dark:text-base-500 hover:text-base-700 dark:hover:text-base-300 transition-colors duration-75"
 					aria-label={$i18n.t('Filter pull requests')}
 					><span class="text-[0.6875rem]"
 						>{states.find((option) => option.value === state)?.label}</span
-					><Icon name="chevron-down" size={9} /></button
+					><Icon name="chevron-down" class="size-2.25" /></button
 				>
 				<div slot="content">
 					<DropdownMenu className="w-32">
@@ -328,47 +359,47 @@
 									prs = [];
 									void load();
 								}}
-								><span class="flex-1 text-left">{option.label}</span
-								>{#if state === option.value}<Icon name="check" size={11} />{/if}</button
+								><span class="flex-1 text-start">{option.label}</span
+								>{#if state === option.value}<Icon name="check" class="size-2.75" />{/if}</button
 							>{/each}
 					</DropdownMenu>
 				</div>
 			</Dropdown>
 			<Tooltip content={$i18n.t('New pull request')}>
 				<button
-					class="flex items-center justify-center w-5 h-5 rounded shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+					class="flex items-center justify-center w-5 h-5 rounded shrink-0 text-base-400 hover:text-base-600 dark:hover:text-base-300"
 					aria-label={$i18n.t('New pull request')}
-					on:click={startCreate}><Icon name="plus" size={12} /></button
+					on:click={startCreate}><Icon name="plus" class="size-3" /></button
 				>
 			</Tooltip>
 		</div>
 		{#if listError}<div
 				role="alert"
-				class="px-2.5 py-1.5 text-[0.6875rem] text-gray-500 dark:text-gray-400 break-words"
+				class="px-2.5 py-1.5 text-[0.6875rem] text-base-500 dark:text-base-400 break-words"
 			>
 				{listError}
 			</div>{/if}
 		<div class="min-h-0 flex-1 overflow-y-auto scrollbar-hidden">
 			{#each filtered as pr (pr.number)}{@const checks =
 					pr.state === 'OPEN' ? checksSummary(pr.statusCheckRollup) : null}<button
-					class="flex w-full min-w-0 flex-col px-2.5 py-1.5 text-left border-b border-gray-50/50 dark:border-white/2 transition-colors duration-75 {selected?.number ===
+					class="flex w-full min-w-0 flex-col px-2.5 py-1.5 text-start border-b border-base-50/50 dark:border-base-0/2 transition-colors duration-75 {selected?.number ===
 					pr.number
-						? 'bg-gray-100/40 dark:bg-gray-800/25'
-						: 'hover:bg-gray-100/30 dark:hover:bg-gray-800/20'}"
+						? 'bg-base-100/40 dark:bg-base-800/25'
+						: 'hover:bg-base-100/30 dark:hover:bg-base-800/20'}"
 					on:click={() => select(pr)}
 					><span class="flex w-full min-w-0 items-center gap-1.5"
-						><span class="min-w-0 flex-1 truncate text-xs text-gray-800 dark:text-gray-200"
+						><span class="min-w-0 flex-1 truncate text-xs text-base-800 dark:text-base-200"
 							>{pr.title}</span
 						>{#if checks}<span
 								class="w-1.5 h-1.5 rounded-full shrink-0 {outcomeTone[checks.outcome]}"
 								title={checksTitle(checks)}
 							></span>{/if}</span
-					><span class="w-full truncate text-[0.625rem] font-mono text-gray-400 dark:text-gray-600"
+					><span class="w-full truncate text-[0.625rem] font-mono text-base-400 dark:text-base-600"
 						>{rowDetails(pr)}</span
 					></button
 				>{/each}
 			{#if !filtered.length}<div
-					class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-gray-400 dark:text-gray-600"
+					class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-base-400 dark:text-base-600"
 				>
 					{$i18n.t(
 						listLoading ? 'Loading...' : search.trim() ? 'No results found' : 'No pull requests'
@@ -384,33 +415,33 @@
 	>
 		{#if showingDetail}
 			<div
-				class="flex items-center gap-2 px-2 h-6 shrink-0 border-b border-gray-100/50 dark:border-white/2 text-[0.625rem] font-mono text-gray-400 dark:text-gray-600"
+				class="flex items-center gap-2 px-2 h-7 shrink-0 border-b border-base-100/50 dark:border-base-0/2 text-[0.625rem] font-mono text-base-400 dark:text-base-600"
 			>
 				<button
-					class="@min-[560px]:hidden"
+					class="-ms-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:text-base-700 dark:hover:text-base-300 @min-[560px]:hidden"
 					aria-label={$i18n.t('Back to pull requests')}
-					on:click={back}><Icon name="chevron-left" size={12} /></button
+					on:click={back}><Icon name="chevron-left" class="size-3.5" /></button
 				><span class="min-w-0 flex-1 truncate"
 					>{selected && !creating
 						? `#${selected.number} · ${selected.title}`
 						: $i18n.t('New pull request')}</span
 				>
 				{#if onDraft && selected?.state === 'OPEN' && !creating && !editing && (failingChecks.length || feedback.length)}<button
-						class="flex shrink-0 items-center gap-1 h-5 px-1.5 rounded-md font-sans text-[0.625rem] text-gray-500 dark:text-gray-400 hover:bg-gray-100/50 hover:text-gray-800 dark:hover:bg-white/5 dark:hover:text-gray-200 transition-colors duration-75"
+						class="flex shrink-0 items-center gap-1 h-5 px-1.5 rounded-md font-sans text-[0.625rem] text-base-500 dark:text-base-400 hover:bg-base-100/50 hover:text-base-800 dark:hover:bg-base-0/5 dark:hover:text-base-200 transition-colors duration-75"
 						on:click={() =>
 							selected && sendToChat(feedbackPrompt($i18n.t, selected, failingChecks, feedback))}
-						><Icon name="chat-plus" size={11} />{$i18n.t('Address feedback')}</button
+						><Icon name="chat-plus" class="size-2.75" />{$i18n.t('Address feedback')}</button
 					>{/if}
 				{#if selected && !creating && !editing}<Dropdown side="top" align="end" closeOnSelect
 						><button
-							class="flex items-center justify-center w-5 h-5 rounded shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+							class="flex items-center justify-center w-5 h-5 rounded shrink-0 text-base-400 hover:text-base-600 dark:hover:text-base-300"
 							aria-label={$i18n.t('Pull request actions')}
-							><Icon name="three-dots" size={12} /></button
+							><Icon name="three-dots" class="size-3" /></button
 						>
 						<div slot="content">
 							<DropdownMenu className="w-44">
 								<button disabled={busy} on:click={() => mutate('checkout')}
-									><Icon name="git-branch" size={13} />{$i18n.t('Checkout')}</button
+									><Icon name="git-branch" class="size-3.25" />{$i18n.t('Checkout')}</button
 								>
 								<button
 									disabled={busy}
@@ -418,29 +449,31 @@
 										editing = true;
 										title = selected?.title ?? '';
 										body = selected?.body ?? '';
-									}}><Icon name="pencil" size={13} />{$i18n.t('Edit')}</button
+									}}><Icon name="pencil" class="size-3.25" />{$i18n.t('Edit')}</button
 								>
 								{#if selected.state === 'OPEN'}<button
 										disabled={busy}
 										on:click={() => mutate('update-branch')}
-										><Icon name="refresh" size={13} />{$i18n.t('Update branch')}</button
+										><Icon name="refresh" class="size-3.25" />{$i18n.t('Update branch')}</button
 									>{#if selected.isDraft}<button disabled={busy} on:click={() => mutate('ready')}
-											><Icon name="check" size={13} />{$i18n.t('Mark ready')}</button
+											><Icon name="check" class="size-3.25" />{$i18n.t('Mark ready')}</button
 										>{/if}<button disabled={busy} on:click={() => confirm('close')}
-										><Icon name="xmark" size={13} />{$i18n.t('Close pull request')}</button
+										><Icon name="xmark" class="size-3.25" />{$i18n.t('Close pull request')}</button
 									>{:else if selected.state === 'CLOSED'}<button
 										disabled={busy}
 										on:click={() => mutate('reopen')}
-										><Icon name="undo" size={13} />{$i18n.t('Reopen')}</button
+										><Icon name="undo" class="size-3.25" />{$i18n.t('Reopen')}</button
 									>{/if}
 								<a href={selected.url} target="_blank" rel="noopener noreferrer"
-									><Icon name="external-link" size={13} />{$i18n.t('Open in GitHub')}</a
+									><Icon name="external-link" class="size-3.25" />{$i18n.t('Open in {{platform}}', {
+										platform
+									})}</a
 								>
 								<button on:click={() => selected && copy(selected.url)}
-									><Icon name="copy" size={13} />{$i18n.t('Copy link')}</button
+									><Icon name="copy" class="size-3.25" />{$i18n.t('Copy link')}</button
 								>
 								<button on:click={() => selected && copy(selected.headRefName)}
-									><Icon name="copy" size={13} />{$i18n.t('Copy branch name')}</button
+									><Icon name="copy" class="size-3.25" />{$i18n.t('Copy branch name')}</button
 								>
 							</DropdownMenu>
 						</div></Dropdown
@@ -449,7 +482,7 @@
 		{/if}
 		{#if error && showingDetail}<div
 				role="alert"
-				class="px-2.5 py-1.5 text-[0.6875rem] text-gray-500 dark:text-gray-400 break-words"
+				class="px-2.5 py-1.5 text-[0.6875rem] text-base-500 dark:text-base-400 break-words"
 			>
 				{error}
 			</div>{/if}
@@ -460,54 +493,59 @@
 			>
 				<div class="min-h-0 flex-1 overflow-y-auto scrollbar-hidden px-2">
 					<input
-						class="w-full h-7 px-1 bg-transparent text-[0.6875rem] text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-gray-600 outline-none"
+						class="w-full h-7 px-1 bg-transparent text-[0.6875rem] text-base-900 dark:text-base-0 placeholder:text-base-400 dark:placeholder:text-base-600 outline-none"
 						aria-label={$i18n.t('Pull request title')}
 						placeholder={$i18n.t('Title')}
 						bind:value={title}
 						required
 					/>
 					<textarea
-						class="block w-full px-1 py-1 bg-transparent text-[0.6875rem] text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-gray-600 outline-none resize-none border-t border-gray-100/50 dark:border-white/2"
+						class="block w-full px-1 py-1 bg-transparent text-[0.6875rem] text-base-900 dark:text-base-0 placeholder:text-base-400 dark:placeholder:text-base-600 outline-none resize-none border-t border-base-100/50 dark:border-base-0/2"
 						aria-label={$i18n.t('Pull request description')}
 						placeholder={$i18n.t('Description')}
 						rows="6"
 						bind:value={body}
 					></textarea>
 					{#if creating}<div
-							class="flex min-w-0 items-center gap-1.5 h-7 px-1 border-t border-gray-100/50 dark:border-white/2 text-gray-400 dark:text-gray-600"
+							class="flex min-w-0 items-center gap-1.5 h-7 px-1 border-t border-base-100/50 dark:border-base-0/2 text-base-400 dark:text-base-600"
 						>
-							<Icon name="git-branch" size={12} class="shrink-0" /><input
-								class="min-w-0 flex-1 bg-transparent font-mono text-[0.625rem] text-gray-700 dark:text-gray-300 placeholder:text-gray-400 dark:placeholder:text-gray-600 outline-none"
+							<Icon name="git-branch" class="size-3 shrink-0" /><input
+								class="min-w-0 flex-1 bg-transparent font-mono text-[0.625rem] text-base-700 dark:text-base-300 placeholder:text-base-400 dark:placeholder:text-base-600 outline-none"
 								aria-label={$i18n.t('Base branch')}
 								placeholder={$i18n.t('Base branch')}
+								autocapitalize="off"
+								autocorrect="off"
+								spellcheck="false"
 								bind:value={base}
 								required
 							/><span class="shrink-0 font-mono text-[0.625rem]">←</span><input
-								class="min-w-0 flex-1 bg-transparent font-mono text-[0.625rem] text-gray-700 dark:text-gray-300 placeholder:text-gray-400 dark:placeholder:text-gray-600 outline-none"
+								class="min-w-0 flex-1 bg-transparent font-mono text-[0.625rem] text-base-700 dark:text-base-300 placeholder:text-base-400 dark:placeholder:text-base-600 outline-none"
 								aria-label={$i18n.t('Head branch')}
 								placeholder={$i18n.t('Head branch')}
+								autocapitalize="off"
+								autocorrect="off"
+								spellcheck="false"
 								bind:value={head}
 								required
 							/>
 						</div>{/if}
 				</div>
 				<div
-					class="flex items-center gap-1 px-2 py-1.5 shrink-0 border-t border-gray-100/50 dark:border-white/2"
+					class="flex items-center gap-1 px-2 py-1.5 shrink-0 border-t border-base-100/50 dark:border-base-0/2"
 				>
 					{#if creating}<button
 							type="button"
-							class="flex shrink-0 items-center gap-1.5 h-6 px-1 text-[0.6875rem] text-gray-500 dark:text-gray-400"
+							class="flex shrink-0 items-center gap-1.5 h-6 px-1 text-[0.6875rem] text-base-500 dark:text-base-400"
 							role="checkbox"
 							aria-checked={draft}
 							on:click={() => (draft = !draft)}
 							><span
-								class="flex items-center justify-center w-3 h-3 rounded border shrink-0 border-gray-300 dark:border-gray-600 {draft
-									? 'bg-gray-800 dark:bg-white'
+								class="flex items-center justify-center w-3 h-3 rounded border shrink-0 border-base-300 dark:border-base-600 {draft
+									? 'bg-base-800 dark:bg-base-0'
 									: ''}"
 								>{#if draft}<Icon
 										name="check"
-										size={7}
-										class="text-white dark:text-black"
+										class="size-1.75 text-white dark:text-base-1000"
 									/>{/if}</span
 							>{$i18n.t('Draft')}</button
 						>{/if}
@@ -529,24 +567,24 @@
 			</form>
 		{:else if selected}
 			<div
-				class="flex items-center gap-0.5 px-1 h-7 shrink-0 border-b border-gray-100/50 dark:border-white/2"
+				class="flex items-center gap-0.5 px-1 h-7 shrink-0 border-b border-base-100/50 dark:border-base-0/2"
 			>
 				{#each tabs as tab}<button
 						class="px-2 py-0.5 shrink-0 rounded-md text-[0.6875rem] font-normal transition-colors duration-75 {view ===
 						tab.value
-							? 'bg-gray-100/40 dark:bg-gray-800/25 text-gray-900 dark:text-white'
-							: 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}"
+							? 'bg-base-100/40 dark:bg-base-800/25 text-base-900 dark:text-base-0'
+							: 'text-base-400 hover:text-base-600 dark:hover:text-base-300'}"
 						on:click={() => selected && select(selected, tab.value)}>{tab.label}</button
 					>{/each}
 			</div>
 			{#if loading}<div
-					class="flex flex-1 items-center justify-center p-3 text-center text-[0.6875rem] text-gray-400 dark:text-gray-600"
+					class="flex flex-1 items-center justify-center p-3 text-center text-[0.6875rem] text-base-400 dark:text-base-600"
 				>
 					{$i18n.t('Loading...')}
 				</div>
 			{:else if view === 'code'}<div class="min-h-0 flex-1 overflow-auto scrollbar-hidden">
 					{#if diff}<GitDiff code={diff} {mode} {hideWhitespace} />{:else}<div
-							class="flex h-full items-center justify-center p-3 text-center text-gray-400 dark:text-gray-600"
+							class="flex h-full items-center justify-center p-3 text-center text-base-400 dark:text-base-600"
 						>
 							{$i18n.t('No text changes')}
 						</div>{/if}
@@ -554,44 +592,44 @@
 			{:else if view === 'summary'}
 				<div class="min-h-0 flex-1 overflow-y-auto scrollbar-hidden px-2.5 py-2">
 					<dl class="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-1">
-						<dt class="text-gray-400 dark:text-gray-600">{$i18n.t('Author')}</dt>
-						<dd class="truncate text-gray-700 dark:text-gray-300">
+						<dt class="text-base-400 dark:text-base-600">{$i18n.t('Author')}</dt>
+						<dd class="truncate text-base-700 dark:text-base-300">
 							{selected.author?.login ?? $i18n.t('Unknown')}
 						</dd>
-						<dt class="text-gray-400 dark:text-gray-600">{$i18n.t('Branch')}</dt>
-						<dd class="truncate font-mono text-[0.625rem] text-gray-700 dark:text-gray-300">
+						<dt class="text-base-400 dark:text-base-600">{$i18n.t('Branch')}</dt>
+						<dd class="truncate font-mono text-[0.625rem] text-base-700 dark:text-base-300">
 							{selected.baseRefName} ← {selected.headRefName}
 						</dd>
-						<dt class="text-gray-400 dark:text-gray-600">{$i18n.t('Status')}</dt>
-						<dd class="truncate text-gray-700 dark:text-gray-300">
+						<dt class="text-base-400 dark:text-base-600">{$i18n.t('Status')}</dt>
+						<dd class="truncate text-base-700 dark:text-base-300">
 							{selected.isDraft ? $i18n.t('Draft') : label(selected.state)}{selected.reviewDecision
 								? ` · ${label(selected.reviewDecision)}`
 								: ''}
 						</dd>
-						<dt class="text-gray-400 dark:text-gray-600">{$i18n.t('Reviewers')}</dt>
-						<dd class="truncate text-gray-700 dark:text-gray-300">
+						<dt class="text-base-400 dark:text-base-600">{$i18n.t('Reviewers')}</dt>
+						<dd class="truncate text-base-700 dark:text-base-300">
 							{people(selected.reviewRequests)}
 						</dd>
-						<dt class="text-gray-400 dark:text-gray-600">{$i18n.t('Assignees')}</dt>
-						<dd class="truncate text-gray-700 dark:text-gray-300">{people(selected.assignees)}</dd>
-						<dt class="text-gray-400 dark:text-gray-600">{$i18n.t('Labels')}</dt>
-						<dd class="truncate text-gray-700 dark:text-gray-300">
+						<dt class="text-base-400 dark:text-base-600">{$i18n.t('Assignees')}</dt>
+						<dd class="truncate text-base-700 dark:text-base-300">{people(selected.assignees)}</dd>
+						<dt class="text-base-400 dark:text-base-600">{$i18n.t('Labels')}</dt>
+						<dd class="truncate text-base-700 dark:text-base-300">
 							{selected.labels?.map((item) => item.name).join(', ') || $i18n.t('None')}
 						</dd>
-						{#if selected.state === 'OPEN'}<dt class="text-gray-400 dark:text-gray-600">
+						{#if selected.state === 'OPEN'}<dt class="text-base-400 dark:text-base-600">
 								{$i18n.t('Merge')}
 							</dt>
-							<dd class="truncate text-gray-700 dark:text-gray-300">
+							<dd class="truncate text-base-700 dark:text-base-300">
 								{selected.mergeable ? label(selected.mergeable) : $i18n.t('Unknown')}
 							</dd>{/if}
 					</dl>
 					<div
-						class="mt-3 pb-1 text-[0.625rem] leading-none uppercase text-gray-400 dark:text-gray-600"
+						class="mt-3 pb-1 text-[0.625rem] leading-none uppercase text-base-400 dark:text-base-600"
 					>
 						{$i18n.t('Description')}
 					</div>
 					{#if selected.body?.trim()}<div
-							class="markdown-prose-xs max-w-none break-words text-gray-800 dark:text-gray-200"
+							class="markdown-prose-xs max-w-none break-words text-base-800 dark:text-base-200"
 						>
 							<Markdown
 								id={`pr-${selected.number}-body`}
@@ -600,12 +638,12 @@
 								allowEmbeds={false}
 								editCodeBlock={false}
 							/>
-						</div>{:else}<div class="text-xs text-gray-400 dark:text-gray-600">
+						</div>{:else}<div class="text-xs text-base-400 dark:text-base-600">
 							{$i18n.t('No description')}
 						</div>{/if}
 				</div>
 				{#if selected.state === 'OPEN'}<div
-						class="flex items-center gap-1 px-2 py-1.5 shrink-0 border-t border-gray-100/50 dark:border-white/2"
+						class="flex items-center gap-1 px-2 py-1.5 shrink-0 border-t border-base-100/50 dark:border-base-0/2"
 					>
 						{#if selected.isDraft}<button
 								class="flex-1 h-6 rounded-lg text-[0.6875rem] font-normal transition-colors duration-75 {busy
@@ -618,7 +656,9 @@
 							{#if onDraft && selected.mergeable === 'CONFLICTING'}<button
 									class="flex flex-1 items-center justify-center gap-1.5 h-6 rounded-lg text-[0.6875rem] font-normal transition-colors duration-75 {primaryButton}"
 									on:click={() => selected && sendToChat(conflictPrompt($i18n.t, selected))}
-									><Icon name="chat-plus" size={11} />{$i18n.t('Resolve conflicts in chat')}</button
+									><Icon name="chat-plus" class="size-2.75" />{$i18n.t(
+										'Resolve conflicts in chat'
+									)}</button
 								>{:else}<button
 									class="flex-1 h-6 rounded-lg text-[0.6875rem] font-normal transition-colors duration-75 {blocked
 										? disabledButton
@@ -630,16 +670,16 @@
 									<button
 										class="flex items-center justify-center w-6 h-6 rounded-lg shrink-0 transition-colors duration-75 {secondaryButton}"
 										aria-label={$i18n.t('Merge method')}
-										><Icon name="chevron-up" size={10} /></button
+										><Icon name="chevron-up" class="size-2.5" /></button
 									>
 									<div slot="content">
 										<DropdownMenu className="w-48">
 											{#each mergeMethods as method}<button
 													on:click={() => (mergeMethod = method.value)}
-													><span class="flex-1 text-left">{method.label}</span
+													><span class="flex-1 text-start">{method.label}</span
 													>{#if mergeMethod === method.value}<Icon
 															name="check"
-															size={11}
+															class="size-2.75"
 														/>{/if}</button
 												>{/each}
 										</DropdownMenu>
@@ -648,7 +688,7 @@
 						{/if}
 					</div>
 				{:else if selected.state === 'CLOSED'}<div
-						class="flex items-center px-2 py-1.5 shrink-0 border-t border-gray-100/50 dark:border-white/2"
+						class="flex items-center px-2 py-1.5 shrink-0 border-t border-base-100/50 dark:border-base-0/2"
 					>
 						<button
 							class="flex-1 h-6 rounded-lg text-[0.6875rem] font-normal transition-colors duration-75 {secondaryButton}"
@@ -661,57 +701,58 @@
 						{@const outcome = checkOutcome(check)}
 						{@const link = checkLink(check)}
 						<div
-							class="group flex min-w-0 items-center gap-1.5 h-7 px-2.5 border-b border-gray-50/50 dark:border-white/2"
+							class="group flex min-w-0 items-center gap-1.5 h-7 px-2.5 border-b border-base-50/50 dark:border-base-0/2"
 						>
 							<span class="w-1.5 h-1.5 rounded-full shrink-0 {outcomeTone[outcome]}"
 							></span>{#if link}<a
-									class="min-w-0 flex-1 truncate text-[0.6875rem] text-gray-800 dark:text-gray-200 hover:underline"
+									class="min-w-0 flex-1 truncate text-[0.6875rem] text-base-800 dark:text-base-200 hover:underline"
 									href={link}
 									target="_blank"
 									rel="noopener noreferrer">{checkName(check)}</a
 								>{:else}<span
-									class="min-w-0 flex-1 truncate text-[0.6875rem] text-gray-800 dark:text-gray-200"
+									class="min-w-0 flex-1 truncate text-[0.6875rem] text-base-800 dark:text-base-200"
 									>{checkName(check)}</span
 								>{/if}
 							{#if onDraft && outcome === 'fail' && selected.state === 'OPEN'}<button
-									class="flex shrink-0 items-center gap-1 h-5 px-1.5 rounded-md font-sans text-[0.625rem] text-gray-500 dark:text-gray-400 hover:bg-gray-100/50 hover:text-gray-800 dark:hover:bg-white/5 dark:hover:text-gray-200 transition-colors duration-75"
+									class="flex shrink-0 items-center gap-1 h-5 px-1.5 rounded-md font-sans text-[0.625rem] text-base-500 dark:text-base-400 hover:bg-base-100/50 hover:text-base-800 dark:hover:bg-base-0/5 dark:hover:text-base-200 transition-colors duration-75"
 									on:click={() => selected && sendToChat(checkPrompt($i18n.t, selected, check))}
-									><Icon name="chat-plus" size={11} />{$i18n.t('Fix')}</button
+									><Icon name="chat-plus" class="size-2.75" />{$i18n.t('Fix')}</button
 								>{/if}<span
-								class="shrink-0 font-mono text-[0.625rem] text-gray-400 dark:text-gray-600"
+								class="shrink-0 font-mono text-[0.625rem] text-base-400 dark:text-base-600"
 								>{checkResult(check)}</span
 							>
 						</div>
 					{/each}
 					{#if !selected.statusCheckRollup?.length}<div
-							class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-gray-400 dark:text-gray-600"
+							class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-base-400 dark:text-base-600"
 						>
 							{$i18n.t('No checks')}
 						</div>{/if}
 				</div>
 			{:else}
 				{@const activity = [
-					...(selected.comments ?? []).map((item) => ({ ...item, state: '' })),
-					...(selected.reviews ?? [])
+					...(selected.comments ?? []).map((item) => ({ ...item, state: '', path: '' })),
+					...(selected.reviews ?? []).map((item) => ({ ...item, path: '' })),
+					...(selected.reviewComments ?? []).map((item) => ({ ...item, state: '' }))
 				]}
 				<div class="min-h-0 flex-1 overflow-y-auto scrollbar-hidden">
 					{#each activity as item, index}<div
-							class="group px-2.5 py-1.5 border-b border-gray-50/50 dark:border-white/2"
+							class="group px-2.5 py-1.5 border-b border-base-50/50 dark:border-base-0/2"
 						>
 							<div class="flex min-w-0 items-center gap-1.5 h-5">
 								<span
-									class="min-w-0 flex-1 truncate font-mono text-[0.625rem] text-gray-400 dark:text-gray-600"
+									class="min-w-0 flex-1 truncate font-mono text-[0.625rem] text-base-400 dark:text-base-600"
 									>{item.author?.login ?? $i18n.t('Unknown')}{item.state
 										? ` · ${label(item.state)}`
-										: ''}</span
+										: ''}{item.path ? ` · ${noteLocation(item)}` : ''}</span
 								>{#if onDraft && item.body?.trim()}<button
-										class="opacity-0 group-hover:opacity-100 focus:opacity-100 flex shrink-0 items-center gap-1 h-5 px-1.5 rounded-md font-sans text-[0.625rem] text-gray-500 dark:text-gray-400 hover:bg-gray-100/50 hover:text-gray-800 dark:hover:bg-white/5 dark:hover:text-gray-200 transition-colors duration-75"
+										class="[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus:opacity-100 flex shrink-0 items-center gap-1 h-5 px-1.5 rounded-md font-sans text-[0.625rem] text-base-500 dark:text-base-400 hover:bg-base-100/50 hover:text-base-800 dark:hover:bg-base-0/5 dark:hover:text-base-200 transition-colors duration-75"
 										on:click={() => selected && sendToChat(notePrompt($i18n.t, selected, item))}
-										><Icon name="chat-plus" size={11} />{$i18n.t('Add to chat')}</button
+										><Icon name="chat-plus" class="size-2.75" />{$i18n.t('Add to chat')}</button
 									>{/if}
 							</div>
 							{#if item.body?.trim()}<div
-									class="markdown-prose-xs max-w-none break-words text-gray-800 dark:text-gray-200"
+									class="markdown-prose-xs max-w-none break-words text-base-800 dark:text-base-200"
 								>
 									<Markdown
 										id={`pr-${selected.number}-activity-${index}`}
@@ -723,17 +764,17 @@
 								</div>{/if}
 						</div>{/each}
 					{#if !activity.length}<div
-							class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-gray-400 dark:text-gray-600"
+							class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-base-400 dark:text-base-600"
 						>
 							{$i18n.t('No activity')}
 						</div>{/if}
 				</div>
 				<form
-					class="border-t border-gray-100/50 dark:border-white/2 px-2 pb-1.5 shrink-0"
+					class="border-t border-base-100/50 dark:border-base-0/2 px-2 pb-1.5 shrink-0"
 					on:submit|preventDefault={() => mutate('comment')}
 				>
 					<textarea
-						class="block w-full px-1 py-1.5 bg-transparent text-[0.6875rem] text-gray-900 dark:text-white placeholder:text-gray-400 dark:placeholder:text-gray-600 outline-none resize-none"
+						class="block w-full px-1 py-1.5 bg-transparent text-[0.6875rem] text-base-900 dark:text-base-0 placeholder:text-base-400 dark:placeholder:text-base-600 outline-none resize-none"
 						aria-label={$i18n.t('Comment')}
 						placeholder={$i18n.t('Leave a comment')}
 						rows="2"
@@ -762,7 +803,7 @@
 				</form>
 			{/if}
 		{:else}<div
-				class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-gray-400 dark:text-gray-600"
+				class="flex h-full items-center justify-center p-3 text-center text-[0.6875rem] text-base-400 dark:text-base-600"
 			>
 				{$i18n.t('Select a pull request')}
 			</div>{/if}

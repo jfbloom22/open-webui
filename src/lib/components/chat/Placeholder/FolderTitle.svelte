@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { getAccessToken } from '$lib/stores/session';
+	import FolderTaskCount from '$lib/components/tasks/FolderTaskCount.svelte';
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
@@ -7,7 +9,7 @@
 
 	import { toast } from 'svelte-sonner';
 
-	import { selectedFolder, user } from '$lib/stores';
+	import { folders, selectedFolder, user } from '$lib/stores';
 	import {
 		loadFolderDetails,
 		updateFolderDetails,
@@ -23,6 +25,8 @@
 	} from '$lib/apis/folders';
 	import { getChatsByFolderId } from '$lib/apis/chats';
 	import { refreshSidebar } from '$lib/stores/chatList';
+	import { refreshPins } from '$lib/stores/pins';
+	import { hasDirectory } from '$lib/utils/folders';
 
 	import FolderModal from '$lib/components/layout/Sidebar/Folders/FolderModal.svelte';
 	import FolderShareModal from '$lib/components/layout/Sidebar/Folders/FolderShareModal.svelte';
@@ -34,6 +38,7 @@
 	export let folder: FolderDetails | null = null;
 	export let readOnly: boolean = false;
 	export let onNewChat: () => void = () => {};
+	export let onNewNote: (() => void) | null = null;
 	export let folderTabActions: import('svelte').Snippet | undefined = undefined;
 	$: folderTabActions = renderFolderActions;
 
@@ -59,7 +64,7 @@
 
 		targetFolder.name = name;
 
-		const res = await updateFolderById(localStorage.token, targetFolder.id, {
+		const res = await updateFolderById(getAccessToken(), targetFolder.id, {
 			name,
 			...(meta ? { meta } : {}),
 			...(data ? { data } : {})
@@ -72,6 +77,7 @@
 
 		if (res) {
 			updateFolderDetails(targetFolder.id, res);
+			void refreshPins(getAccessToken());
 			targetFolder.name = name;
 			if (data) {
 				targetFolder.data = data;
@@ -79,7 +85,7 @@
 
 			toast.success($i18n.t('Folder updated successfully'));
 
-			const _folder = await loadFolderDetails(localStorage.token, targetFolder.id, true).catch(
+			const _folder = await loadFolderDetails(getAccessToken(), targetFolder.id, true).catch(
 				(error) => {
 					toast.error(`${error}`);
 					return null;
@@ -89,6 +95,7 @@
 			const updatedFolder = { ...targetFolder, ..._folder };
 			if ($selectedFolder?.id === targetFolder.id) selectedFolder.set(updatedFolder);
 			onUpdate(updatedFolder);
+			return true;
 		}
 	};
 
@@ -96,7 +103,7 @@
 		const targetFolder = folder;
 		if (!targetFolder) return;
 		const res = await deleteFolderById(
-			localStorage.token,
+			getAccessToken(),
 			targetFolder.id,
 			deleteFolderContents
 		).catch((error) => {
@@ -106,23 +113,24 @@
 
 		if (res) {
 			removeFolderState(targetFolder.id);
+			void refreshPins(getAccessToken());
 			toast.success($i18n.t('Folder deleted successfully'));
 			onDelete(targetFolder);
 		}
 	};
 
 	const markAllReadHandler = async () => {
-		const res = await markFolderChatsReadById(localStorage.token, folder.id).catch((error) => {
+		const res = await markFolderChatsReadById(getAccessToken(), folder.id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
 		if (!res) return;
 
-		await refreshSidebar(localStorage.token);
+		await refreshSidebar(getAccessToken());
 	};
 
 	const exportHandler = async () => {
-		const chats = await getChatsByFolderId(localStorage.token, folder.id).catch((error) => {
+		const chats = await getChatsByFolderId(getAccessToken(), folder.id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -144,7 +152,7 @@
 			return;
 		}
 
-		const res = await createNewFolder(localStorage.token, {
+		const res = await createNewFolder(getAccessToken(), {
 			name,
 			data,
 			meta,
@@ -157,20 +165,25 @@
 		if (res) {
 			toast.success($i18n.t('Folder created successfully'));
 			onUpdate();
+			return true;
 		}
 	};
 </script>
 
 {#snippet renderFolderActions()}
-	{#if folder && !readOnly}
+	{#if folder}
 		<div class="flex shrink-0 items-center">
 			<FolderMenu
-				align="end"
+				folderId={folder.id}
+				{readOnly}
 				{onNewChat}
+				{onNewNote}
 				onEdit={() => {
 					showFolderModal = true;
 				}}
 				onDelete={() => {
+					// Closing a directory is not a reason to lose its chats.
+					deleteFolderContents = !hasDirectory($folders, folder!.id);
 					showDeleteConfirm = true;
 				}}
 				onExport={() => {
@@ -186,7 +199,7 @@
 					: null}
 			>
 				<div
-					class="flex size-4 items-center justify-center rounded text-gray-400 hover:bg-gray-200 hover:text-gray-700 dark:hover:bg-white/10 dark:hover:text-white"
+					class="flex size-4 items-center justify-center rounded text-base-400 hover:bg-base-200 hover:text-base-700 dark:hover:bg-base-0/10 dark:hover:text-base-0"
 				>
 					<EllipsisHorizontal className="size-3" strokeWidth="1.5" />
 				</div>
@@ -218,7 +231,7 @@
 			deleteHandler();
 		}}
 	>
-		<div class=" text-sm text-gray-700 dark:text-gray-300 flex-1 line-clamp-3 mb-2">
+		<div class=" text-sm text-base-700 dark:text-base-300 flex-1 line-clamp-3 mb-2">
 			<!-- {$i18n.t('This will delete <strong>{{NAME}}</strong> and <strong>all its contents</strong>.', {
 				NAME: folder.name
 			})} -->
@@ -228,6 +241,8 @@
 			})}
 		</div>
 
+		{#if showDeleteConfirm}<FolderTaskCount folderId={folder.id} />{/if}
+
 		<div class="flex items-center gap-1.5">
 			<input
 				aria-label={$i18n.t('Delete all contents inside this folder')}
@@ -235,7 +250,7 @@
 				bind:checked={deleteFolderContents}
 			/>
 
-			<div class="text-xs text-gray-500">
+			<div class="text-xs text-base-500">
 				{$i18n.t('Delete all contents inside this folder')}
 			</div>
 		</div>

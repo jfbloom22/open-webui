@@ -2,7 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { mobile, showTabs, showSidebar, socket, user } from '$lib/stores';
+	import { mobile, showTabs, showSidebar, socket, onSocketRestored, user } from '$lib/stores';
 	import { commentLink } from '$lib/utils';
 	import { refreshInboxCount, setInboxCount } from '$lib/stores/inbox';
 	import { inboxRequest, type InboxItem } from '$lib/apis/notifications/inbox';
@@ -28,10 +28,8 @@
 	};
 	$: if ($socket !== connection) {
 		connection?.off('events', eventHandler);
-		connection?.off('connect', changed);
 		connection = $socket;
 		connection?.on('events', eventHandler);
-		connection?.on('connect', changed);
 	}
 	export const close = () => {
 		if (!$page.state.inbox) return;
@@ -40,24 +38,28 @@
 	export const select = async (item: InboxItem) => {
 		const current = await inboxRequest<InboxItem>(`/${encodeURIComponent(item.id)}`, 'PATCH');
 		if (!alive) return;
-		if (!current.resource_type) {
-			panel?.refresh();
-			return;
+		if (!current.resource_type) return;
+		const state = $mobile ? {} : { inbox: $page.state.inbox, inboxUserId: $page.state.inboxUserId };
+		if ($mobile) {
+			close();
+			showSidebar.set(false);
 		}
-		const state = { inbox: $page.state.inbox, inboxUserId: $page.state.inboxUserId };
-		if ($mobile) showSidebar.set(false);
-		if (current.object_type === 'comment' && current.resource_type === 'chat') {
+		if (
+			current.object_type === 'comment' &&
+			(current.resource_type === 'chat' || current.resource_type === 'canvas')
+		) {
 			await goto(
 				commentLink({
 					id: current.object_id!,
-					resource_type: 'chat',
+					resource_type: current.resource_type,
 					resource_id: current.resource_id!,
 					target_type: current.data.target_type ?? null,
 					target_id: current.data.target_id ?? null
 				}),
 				{ state }
 			);
-			showTabs.set({ tab: 'comments', comment_id: current.object_id! });
+			if (current.resource_type === 'chat')
+				showTabs.set({ tab: 'comments', comment_id: current.object_id! });
 		} else if (current.object_type === 'comment') {
 			comments = {
 				resource_type: current.resource_type as CommentsRequest['resource_type'],
@@ -80,18 +82,19 @@
 			);
 		else if (current.resource_type === 'calendar')
 			await goto(`/calendar?event=${encodeURIComponent(current.object_id!)}`, { state });
-		void refresh();
+		else if (current.resource_type === 'task')
+			await goto(`/tasks/${encodeURIComponent(current.resource_id!)}`, { state });
 	};
 	onMount(() => {
 		if ($page.state.inbox && $page.state.inboxUserId !== $user?.id)
 			replaceState('', { ...$page.state, inbox: false, inboxUserId: undefined });
 		void refresh();
+		return onSocketRestored(changed);
 	});
 	onDestroy(() => {
 		alive = false;
 		clearTimeout(timer);
 		connection?.off('events', eventHandler);
-		connection?.off('connect', changed);
 		setInboxCount(0);
 	});
 </script>

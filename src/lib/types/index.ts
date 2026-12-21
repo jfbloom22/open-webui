@@ -15,16 +15,26 @@ export enum TTS_RESPONSE_SPLIT {
 	NONE = 'none'
 }
 
-export type TerminalContext = {
-	terminalId: string | null;
+export type MachineContext = {
+	machineId: string | null;
 	currentDirectory: string;
-	file?: import('$lib/apis/terminal').FilesystemFile | null;
+	file?: import('$lib/apis/machines').FilesystemFile | null;
 };
 
 export type AppLayoutContext = {
-	openPageTab?: (tab: { href: string; label: string }) => void;
+	openPageTab?: (tab: { href: string; label: string; inSplit?: boolean }) => void;
+	openSessionTab?: (session: {
+		kind: 'browser' | 'terminal' | 'desktop';
+		machineId: string;
+		sessionId?: string;
+		url?: string;
+		chatId: string;
+	}) => void;
+	openProfile?: (userId: string) => void;
+	runInTerminal?: (command: string) => void;
 	initNewChat?: (options?: {
 		preserveTabs?: boolean;
+		preserveInput?: boolean;
 		temporary?: boolean;
 		url?: URL;
 	}) => Promise<void>;
@@ -37,12 +47,21 @@ export type ChatContext = {
 	temporary: typeof import('$lib/stores').temporaryChat;
 	audioQueue: typeof import('$lib/stores').audioQueue;
 	submitPrompt?: (prompt: string) => void;
-	/** The folder the chat's file panel shows on a terminal, if it shows one there. */
-	getCurrentDirectory?: (terminalId: string | null) => string | undefined;
+	/** The folder the chat's file panel shows on a machine, if it shows one there. */
+	getCurrentDirectory?: (machineId: string | null) => string | undefined;
+	/** Attaches an edited image to the composer, ready to send with the change to make. */
+	editImage?: (file: object) => void;
+};
+
+export type LibraryContext = {
+	libraryCounts: import('svelte/store').Writable<{
+		notes: number | null;
+		canvases: number | null;
+		artifacts: number | null;
+	}>;
 };
 
 export type WorkspaceContext = {
-	workspaceActions: import('svelte/store').Writable<import('$lib/stores').WorkspaceAction[]>;
 	workspaceCounts: import('svelte/store').Writable<
 		Record<import('$lib/stores').WorkspaceSection, number | null>
 	>;

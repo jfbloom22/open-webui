@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from open_webui.env import REDIS_KEY_PREFIX, UVICORN_WORKERS
 from open_webui.models.auth_sessions import AuthSessions
 from open_webui.models.config import Config
+from open_webui.utils.access_control import has_permission
 
 CHUNK = 65536
 # ~40 MB/s per stream at 100 ms round trip. Buffers fill only while a reader falls behind.
@@ -105,6 +106,15 @@ async def get_tether_connections(user_id, type):
         for item in presence.get('connections', [])
         if item['type'] == type and item['service'] in presence.get('services', [])
     ]
+
+
+async def can_use_tether(user):
+    """Tether is switched on, and the user is an admin or in a group allowed to connect devices."""
+    if not await Config.get('tether.enable'):
+        return False
+    return user.role == 'admin' or await has_permission(
+        user.id, 'features.tether', await Config.get('user.permissions')
+    )
 
 
 def encode(header, data=b''):
@@ -513,6 +523,7 @@ hub = Hub()
 async def notify(user_id, notification_id, title, body, path):
     """Deliver only to authenticated background clients that opted into notifications."""
     from open_webui.models.users import Users
+    from open_webui.utils.auth import is_verified_user
 
     if not user_id:
         return
@@ -521,8 +532,7 @@ async def notify(user_id, notification_id, title, body, path):
         return
     user = await Users.get_user_by_id(user_id)
     if (
-        not user
-        or user.role == 'pending'
+        not is_verified_user(user)
         or not user.settings
         or not (user.settings.ui or {}).get('notificationEnabled', False)
     ):
@@ -555,50 +565,70 @@ async def notify(user_id, notification_id, title, body, path):
             )
 
 
-async def get_terminal_connections(user, include_templates=True):
+def _build_tether_machine_connection(user_id: str, presence: dict, item: dict | None = None) -> dict:
+    connection_id = presence['connection_id']
+    connection = {
+        'id': f'tether:{connection_id}:{item["service"]}' if item else f'tether:{connection_id}',
+        'name': f'{presence["name"]} · {item["name"]}' if item else presence['name'],
+        'url': f'tether://{connection_id}',
+        'auth_type': 'none',
+        'enabled': True,
+        'owner_id': user_id,
+        'config': {
+            'chat_uploads': 'filesystem',
+            'open_webui_access': True,
+            'access_grants': [{'principal_type': 'user', 'principal_id': user_id, 'permission': 'read'}],
+        },
+    }
+    if item:
+        connection['service'] = item['service']
+    return connection
+
+
+async def get_tether_machine_connection(user_id: str, machine_id: str) -> dict | None:
+    """Resolve one Tether machine by id without scanning all presences."""
+    connection_id, sep, service = machine_id.removeprefix('tether:').partition(':')
+    if not connection_id or (sep and not service):
+        return None
+    presence = await hub.presence(user_id, connection_id)
+    if not presence or presence['user'] != user_id or presence['connection_id'] != connection_id:
+        return None
+    services = presence.get('services', [])
+    if not service:
+        if 'open_terminal' not in services:
+            return None
+        row = await AuthSessions.get(presence['session'])
+        if not row or row.user_id != user_id or row.refresh_token_id is None or row.expires_at <= time.time():
+            return None
+        return _build_tether_machine_connection(user_id, presence)
+    if service not in services:
+        return None
+    for item in presence.get('connections', []):
+        if item['type'] == 'terminal' and item['service'] == service:
+            return _build_tether_machine_connection(user_id, presence, item)
+    return None
+
+
+async def get_machine_connections(user, include_templates=True):
     """Resolve personal targets alongside existing configured servers."""
     user_id = user['id'] if isinstance(user, dict) else user.id
-    connections = list(await Config.get('terminal_server.connections', []) or [])
-    for presence in await hub.presences(user_id):
+    connections = list(await Config.get('machines.connections', []) or [])
+    presences = await hub.presences(user_id)
+    for presence in presences:
         if 'open_terminal' not in presence.get('services', []):
             continue
         row = await AuthSessions.get(presence['session'])
         if not row or row.user_id != user_id or row.refresh_token_id is None or row.expires_at <= time.time():
             continue
-        connection_id = presence['connection_id']
-        connections.append(
-            {
-                'id': 'tether:' + connection_id,
-                'name': presence['name'],
-                'url': 'tether://' + connection_id,
-                'auth_type': 'none',
-                'enabled': True,
-                'owner_id': user_id,
-                'config': {
-                    'chat_uploads': 'filesystem',
-                    'access_grants': [{'principal_type': 'user', 'principal_id': user_id, 'permission': 'read'}],
-                },
-            }
-        )
-    # Terminals the user added in Tether: like the built-in one, but each under its own service.
-    for presence, item in await get_tether_connections(user_id, 'terminal'):
-        connections.append(
-            {
-                'id': f'tether:{presence["connection_id"]}:{item["service"]}',
-                'name': f'{presence["name"]} · {item["name"]}',
-                'url': f'tether://{presence["connection_id"]}',
-                'service': item['service'],
-                'auth_type': 'none',
-                'enabled': True,
-                'owner_id': user_id,
-                'config': {
-                    'chat_uploads': 'filesystem',
-                    'access_grants': [{'principal_type': 'user', 'principal_id': user_id, 'permission': 'read'}],
-                },
-            }
-        )
+        connections.append(_build_tether_machine_connection(user_id, presence))
+    # Machines the user added in Tether: like the built-in one, but each under its own service.
+    for presence in presences:
+        services = presence.get('services', [])
+        for item in presence.get('connections', []):
+            if item['type'] == 'terminal' and item['service'] in services:
+                connections.append(_build_tether_machine_connection(user_id, presence, item))
     if include_templates:
-        from open_webui.utils.terminals import list_template_connections
+        from open_webui.utils.machines import list_template_connections
 
         managed = [c for c in connections if c.get('server_type') == 'orchestrator']
         connections = [c for c in connections if c.get('server_type') != 'orchestrator']
@@ -630,6 +660,7 @@ class RelayResponse:
         self.content_type = self.headers.get('Content-Type', '').split(';')[0]
         self.content = self
         self.cached = None
+        self.error = None
         self.closed = False
 
     async def iter_any(self):
@@ -651,13 +682,17 @@ class RelayResponse:
             yield data, False
 
     async def read(self):
+        # The stream is closed, so a second read would wait forever.
+        if self.error:
+            raise self.error
         if self.cached is None:
             parts, size = [], 0
             async for data in self.iter_any():
                 size += len(data)
                 if size > MAX_MESSAGE:
                     await self.close()
-                    raise HTTPException(413, 'Response too large to buffer; use streaming.')
+                    self.error = HTTPException(413, 'Response too large to buffer; use streaming.')
+                    raise self.error
                 parts.append(data)
             self.cached = b''.join(parts)
         return self.cached
@@ -784,7 +819,7 @@ class RelayClient:
         device, path = parsed.hostname, parsed.path or '/'
         headers = dict(kwargs.get('headers') or {})
         if self.service == 'open_terminal':
-            # Only the built-in terminal reads this; never send it to the user's own servers.
+            # Only the built-in Open Terminal reads this; never send it to the user's own servers.
             headers['X-User-Id'] = self.user_id
         query = parsed.query
         if kwargs.get('params'):
@@ -866,9 +901,3 @@ class RelayClient:
             if interrupted is error:
                 raise
             raise interrupted from error
-
-
-def get_terminal_client(url, user_id=None, service='open_terminal', **kwargs):
-    if str(url).startswith('tether://'):
-        return RelayClient(user_id, service=service, timeout=kwargs.get('timeout'))
-    return aiohttp.ClientSession(**kwargs)

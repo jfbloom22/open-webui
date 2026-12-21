@@ -7,6 +7,7 @@ from open_webui.internal.db import Base, JSONField, get_async_db_context
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import JSON, BigInteger, Column, ForeignKey, Text, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 log = logging.getLogger(__name__)
 
@@ -69,9 +70,9 @@ class SharedChatsTable:
         Returns the SharedChatModel with the share token as its id.
         """
         async with get_async_db_context(db) as db:
-            from open_webui.models.chats import Chat
+            from open_webui.models.chats import Chats
 
-            chat = await db.get(Chat, chat_id)
+            chat = await Chats.get_chat_by_id(chat_id, db=db)
             if not chat:
                 return None
 
@@ -100,13 +101,13 @@ class SharedChatsTable:
         Re-snapshot: update the shared chat with the current state of the original chat.
         """
         async with get_async_db_context(db) as db:
-            from open_webui.models.chats import Chat
+            from open_webui.models.chats import Chats
 
             shared_chat = await db.get(SharedChat, share_id)
             if not shared_chat:
                 return None
 
-            chat = await db.get(Chat, shared_chat.chat_id)
+            chat = await Chats.get_chat_by_id(shared_chat.chat_id, db=db)
             if not chat:
                 return None
 
@@ -127,9 +128,9 @@ class SharedChatsTable:
             shared = await db.get(SharedChat, share_id)
             if shared:
                 if share_mode is None and shared.chat.get('share_mode') == 'continue':
-                    from open_webui.models.chats import Chat
+                    from open_webui.models.chats import Chats
 
-                    chat = await db.get(Chat, shared.chat_id)
+                    chat = await Chats.get_chat_by_id(shared.chat_id, db=db)
                     if chat:
                         shared.chat = chat.chat
                         shared.title = chat.title
@@ -165,12 +166,12 @@ class SharedChatsTable:
     ) -> list[SharedChatResponse]:
         """List all shared chats created by a user."""
         async with get_async_db_context(db) as db:
-            stmt = select(SharedChat).filter_by(user_id=user_id)
+            stmt = select(SharedChat).options(defer(SharedChat.chat)).filter_by(user_id=user_id)
 
             if filter:
                 query_key = filter.get('query')
                 if query_key:
-                    stmt = stmt.filter(SharedChat.title.ilike(f'%{query_key}%'))
+                    stmt = stmt.filter(SharedChat.title.icontains(query_key, autoescape=True))
 
                 order_by = filter.get('order_by')
                 direction = filter.get('direction')
@@ -187,6 +188,8 @@ class SharedChatsTable:
                         raise ValueError('Invalid direction for ordering')
             else:
                 stmt = stmt.order_by(SharedChat.updated_at.desc())
+
+            stmt = stmt.order_by(SharedChat.id)
 
             if skip:
                 stmt = stmt.offset(skip)

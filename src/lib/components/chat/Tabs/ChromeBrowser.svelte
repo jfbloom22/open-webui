@@ -13,13 +13,13 @@
 		canGoForward: boolean;
 	}) => void;
 	export let onError: (error: string) => void = () => {};
-	export let onFailure: (error: string) => void = onError;
 	export let onStatus: (status: string) => void = () => {};
 	let surface: HTMLDivElement;
 	let frame = '';
 	let frames: FrameCanvas;
 	let transport = '';
 	let vncSurface: HTMLDivElement;
+	let ime: HTMLTextAreaElement;
 	let viewer: RFB | null = null;
 	let vncSocket: WebSocket | null = null;
 	let vncGeneration = 0;
@@ -70,6 +70,7 @@
 				if (generation !== vncGeneration) return;
 				viewer = new RFB(vncSurface, channel);
 				viewer.scaleViewport = true;
+				viewer.focusOnClick = false;
 				viewer.resizeSession = false;
 				viewer.qualityLevel = { low: 4, balanced: 6, crisp: 9 }[quality];
 				viewer.addEventListener('connect', () => {
@@ -87,7 +88,7 @@
 				} else if (active && !disposed) {
 					if (++vncAttempts >= 3) {
 						onStatus('');
-						onFailure('Chrome display connection failed.');
+						onError('Chrome display connection failed.');
 						return;
 					}
 					onStatus('Reconnecting…');
@@ -97,7 +98,7 @@
 		} catch (error) {
 			if (generation === vncGeneration) {
 				onStatus('');
-				onFailure(error instanceof Error ? error.message : String(error));
+				onError(error instanceof Error ? error.message : String(error));
 			}
 		}
 	};
@@ -141,7 +142,6 @@
 		if (!image) return;
 		const box = image.getBoundingClientRect();
 		event.preventDefault();
-		if (type === 'mousePressed') surface.focus();
 		command('mouse', {
 			event: type,
 			x: Math.max(0, Math.min(width, ((event.clientX - box.left) * width) / box.width)),
@@ -164,6 +164,7 @@
 				else pressedModifiers.delete(event.code);
 			}
 		}
+		if (event.isComposing || event.keyCode === 229 || event.key === 'Dead') return;
 		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') return;
 		event.preventDefault();
 		const editing =
@@ -174,6 +175,7 @@
 					string
 				>
 			)[event.key.toLowerCase()];
+		const text = event.key === 'Enter' ? '\r' : event.key;
 		command('key', {
 			event: type,
 			key: event.key,
@@ -182,8 +184,8 @@
 			modifiers: modifiers(event),
 			...(editing ? { commands: [editing] } : {}),
 			text:
-				type === 'keyDown' && event.key.length === 1 && !event.ctrlKey && !event.metaKey
-					? event.key
+				type === 'keyDown' && text.length === 1 && !event.ctrlKey && !event.metaKey
+					? text
 					: undefined
 		});
 	};
@@ -242,11 +244,11 @@
 					if (message.type === 'state') {
 						transport = message.transport ?? 'jpeg';
 						onState(message);
-						if (message.error) onFailure(message.error);
+						if (message.error) onError(message.error);
 						else onError('');
 					}
 				} catch (error) {
-					onFailure(error instanceof Error ? error.message : String(error));
+					onError(error instanceof Error ? error.message : String(error));
 				}
 			};
 			socket.onclose = (event) => {
@@ -265,7 +267,7 @@
 				}
 				if (++attempts >= 3) {
 					onStatus('');
-					onFailure('Chrome connection failed.');
+					onError('Chrome connection failed.');
 					return;
 				}
 				onError('');
@@ -308,6 +310,16 @@
 		event.preventDefault();
 		command('paste', { text: event.clipboardData?.getData('text/plain') ?? '' });
 	}}
+	on:pointerdown|capture={(event) => {
+		// Touch keeps the non-editable surface so no on-screen keyboard pops up.
+		if (event.pointerType !== 'mouse') {
+			surface.focus();
+			return;
+		}
+		if (ime.value) ime.blur();
+		ime.focus({ preventScroll: true });
+	}}
+	on:mousedown|capture|preventDefault
 	on:mousedown={(event) => mouse(event, 'mousePressed')}
 	on:mouseup={(event) => mouse(event, 'mouseReleased')}
 	on:mousemove={(event) => mouse(event, 'mouseMoved')}
@@ -344,6 +356,31 @@
 			{/if}
 		</div>
 	{/if}
+	<textarea
+		bind:this={ime}
+		class="sr-only"
+		tabindex="-1"
+		aria-label="Browser page"
+		on:compositionend={(event) => {
+			command('paste', { text: event.data });
+			ime.value = '';
+		}}
+		on:beforeinput={(event) => {
+			if (event.inputType === 'insertText') {
+				event.preventDefault();
+				command('paste', { text: event.data });
+			} else if (event.inputType === 'insertLineBreak') {
+				event.preventDefault();
+				command('key', {
+					event: 'keyDown',
+					key: 'Enter',
+					code: 'Enter',
+					windowsVirtualKeyCode: 13
+				});
+				command('key', { event: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+			}
+		}}
+	></textarea>
 </div>
 
 <style>
