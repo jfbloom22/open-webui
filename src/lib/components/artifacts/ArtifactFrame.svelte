@@ -1,7 +1,4 @@
 <script context="module" lang="ts">
-	const SANDBOX = 'allow-scripts allow-forms allow-modals';
-	const OPEN_SANDBOX = `${SANDBOX} allow-downloads allow-popups`;
-
 	// The same artifact may show in several places at once, all on one connection. Only the last to close leaves.
 	const frames = new Map<string, number>();
 
@@ -37,6 +34,7 @@
 		type ArtifactView
 	} from '$lib/apis/artifacts';
 	import { updateUserSettings } from '$lib/apis/users';
+	import { getArtifactSandbox } from '$lib/utils/artifactSandbox';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 
@@ -74,11 +72,15 @@
 	});
 	$: hasWidgetPage = !!artifact.data.files?.some((file) => file.path === 'widget.html');
 
-	const sandboxOf = (view: ArtifactView) => (view.closed ? SANDBOX : OPEN_SANDBOX);
+	// Both nested frames must keep the app origin for same-origin pages to pass frame-ancestors 'self'.
+	// This opt-in weakens sandbox isolation when scripts are enabled.
+	$: allowSameOrigin = $settings?.iframeSandboxAllowSameOrigin ?? false;
+	const sandboxOf = (view: ArtifactView, allowSameOrigin: boolean) =>
+		getArtifactSandbox(view.closed, allowSameOrigin);
 
 	// The page has no origin of its own and runs inside this wrapper. A page's policy can't stop it from
 	// navigating itself, which would carry what it read to another site; the frame around it can.
-	const wrap = (view: ArtifactView) => {
+	const wrap = (view: ArtifactView, allowSameOrigin: boolean) => {
 		const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 		const base = new URL(view.path, window.location.href).href;
 		const page = widget && hasWidgetPage ? 'widget.html' : '';
@@ -89,7 +91,7 @@
 			artifact.title
 		)}" src="${escape(
 			`${base}${page}?${new URLSearchParams(getContextOfPage())}`
-		)}" sandbox="${sandboxOf(view)}" referrerpolicy="no-referrer" allow="fullscreen"></iframe>`;
+		)}" sandbox="${sandboxOf(view, allowSameOrigin)}" referrerpolicy="no-referrer" allow="fullscreen"></iframe>`;
 	};
 
 	let opening = 0;
@@ -345,8 +347,8 @@
 					? 'h-full w-full'
 					: 'h-[200%] w-[200%] origin-top-left scale-50 rounded-[2rem] bg-base-0 rtl:origin-top-right'}"
 			style={widget ? 'color-scheme: light' : ''}
-			sandbox={sandboxOf(view)}
-			srcdoc={wrap(view)}
+			sandbox={sandboxOf(view, allowSameOrigin)}
+			srcdoc={wrap(view, allowSameOrigin)}
 			referrerpolicy="no-referrer"
 			allow="fullscreen"
 		></iframe>

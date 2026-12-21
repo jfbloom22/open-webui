@@ -1,7 +1,7 @@
 <script lang="ts">
+	import { getContext, onDestroy } from 'svelte';
 	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
-	import { getContext } from 'svelte';
 	import type { Readable } from 'svelte/store';
 	const i18n: any = getContext('i18n');
 
@@ -9,12 +9,18 @@
 	import { goto } from '$app/navigation';
 	import { createArtifact } from '$lib/apis/artifacts';
 	import { getChatById } from '$lib/apis/chats';
-	import { canUseArtifacts, config, folders, settings, user } from '$lib/stores';
+	import { canUseArtifacts, config, folders, settings, showSidebar, user } from '$lib/stores';
 	import { refreshFolderChatLists } from '$lib/stores/chatList';
 	import type { FolderDetails } from '$lib/stores/folderStates';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { copyToClipboard } from '$lib/utils';
 	import { injectCsp } from '$lib/utils/csp';
+	import {
+		ARTIFACT_FULLSCREEN_UNAVAILABLE_MESSAGE,
+		getArtifactFullscreenMode,
+		requestArtifactIframeFullscreen,
+		setArtifactAppFullscreenChrome
+	} from '$lib/utils/artifactFullscreen';
 
 	import Icon from './FileNav/Icon.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
@@ -45,6 +51,9 @@
 
 	let copied = false;
 	let iframeElement: HTMLIFrameElement;
+	let appFullscreen = false;
+
+	onDestroy(() => setArtifactAppFullscreenChrome(false));
 
 	function navigateContent(direction: 'prev' | 'next') {
 		selectedContentIdx =
@@ -84,13 +93,18 @@
 		});
 	};
 
-	const showFullScreen = () => {
-		if (iframeElement.requestFullscreen) {
-			iframeElement.requestFullscreen();
-		} else if (iframeElement.webkitRequestFullscreen) {
-			iframeElement.webkitRequestFullscreen();
-		} else if (iframeElement.msRequestFullscreen) {
-			iframeElement.msRequestFullscreen();
+	const showFullScreen = async () => {
+		if (getArtifactFullscreenMode() === 'app') {
+			appFullscreen = !appFullscreen;
+			setArtifactAppFullscreenChrome(appFullscreen);
+			if (appFullscreen) showSidebar.set(false);
+			return;
+		}
+
+		try {
+			await requestArtifactIframeFullscreen(iframeElement);
+		} catch {
+			toast.error($i18n.t(ARTIFACT_FULLSCREEN_UNAVAILABLE_MESSAGE));
 		}
 	};
 
@@ -142,7 +156,7 @@
 	};
 </script>
 
-<div class="w-full h-full relative flex flex-col">
+<div class:artifact-app-fullscreen={appFullscreen} class="w-full h-full relative flex flex-col">
 	<div class="w-full min-h-0 flex flex-col flex-1 relative">
 		{#if contents.length > 0}
 			<div
@@ -202,9 +216,10 @@
 						>
 					</Tooltip>
 					{#if contents[selectedContentIdx].type === 'iframe'}
-						<Tooltip content={$i18n.t('Open in full screen')}>
+						<Tooltip content={$i18n.t(appFullscreen ? 'Exit full screen' : 'Open in full screen')}>
 							<button
-								aria-label={$i18n.t('Open in full screen')}
+								aria-label={$i18n.t(appFullscreen ? 'Exit full screen' : 'Open in full screen')}
+								aria-pressed={appFullscreen}
 								class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
 								on:click={showFullScreen}
 								><Icon name="expand" class="size-2.75" strokeWidth={1.4} /></button
@@ -232,6 +247,8 @@
 									$config?.ui?.iframe_csp ?? ''
 								)}
 								class="w-full border-0 h-full rounded-none"
+								allow="fullscreen"
+								allowfullscreen
 								sandbox="{($settings?.iframeSandboxAllowScripts ?? true)
 									? 'allow-scripts'
 									: ''}{($settings?.iframeSandboxAllowDownloads ?? true)
@@ -259,3 +276,30 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	:global(body.artifact-app-fullscreen-active) {
+		overflow: hidden;
+	}
+
+	:global(body.artifact-app-fullscreen-active #sidebar),
+	:global(body.artifact-app-fullscreen-active #controls-resizer) {
+		display: none !important;
+	}
+
+	.artifact-app-fullscreen {
+		position: fixed;
+		inset: 0;
+		z-index: 100;
+		width: 100vw;
+		height: 100vh;
+		height: 100dvh;
+		padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+			env(safe-area-inset-left);
+		background: var(--color-base-0);
+	}
+
+	:global(.dark) .artifact-app-fullscreen {
+		background: var(--color-base-850);
+	}
+</style>
