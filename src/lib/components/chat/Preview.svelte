@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getContext, onDestroy } from 'svelte';
+	import { getContext } from 'svelte';
 	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import type { Readable } from 'svelte/store';
@@ -9,24 +9,20 @@
 	import { goto } from '$app/navigation';
 	import { createArtifact } from '$lib/apis/artifacts';
 	import { getChatById } from '$lib/apis/chats';
-	import { canUseArtifacts, config, folders, settings, showSidebar, user } from '$lib/stores';
+	import { canUseArtifacts, config, folders, settings, user } from '$lib/stores';
 	import { refreshFolderChatLists } from '$lib/stores/chatList';
 	import type { FolderDetails } from '$lib/stores/folderStates';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { copyToClipboard } from '$lib/utils';
 	import { injectCsp } from '$lib/utils/csp';
-	import {
-		ARTIFACT_FULLSCREEN_UNAVAILABLE_MESSAGE,
-		getArtifactFullscreenMode,
-		requestArtifactIframeFullscreen,
-		setArtifactAppFullscreenChrome
-	} from '$lib/utils/artifactFullscreen';
+	import ArtifactFullscreen from '$lib/components/artifacts/ArtifactFullscreen.svelte';
 
 	import Icon from './FileNav/Icon.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import SvgPanZoom from '../common/SVGPanZoom.svelte';
 
 	export let overlay = false;
+	export let active = true;
 	export let previews: Readable<{ type: string; content: string }[]>;
 	/** The code block to show; a new object selects it again. */
 	export let selection: { code: string } | null = null;
@@ -51,9 +47,7 @@
 
 	let copied = false;
 	let iframeElement: HTMLIFrameElement;
-	let appFullscreen = false;
-
-	onDestroy(() => setArtifactAppFullscreenChrome(false));
+	let fullscreenSurface: { exit: () => void };
 
 	function navigateContent(direction: 'prev' | 'next') {
 		selectedContentIdx =
@@ -63,49 +57,26 @@
 	}
 
 	const iframeLoadHandler = () => {
-		iframeElement.contentWindow.addEventListener(
+		// The default sandbox gives this document an opaque origin, so its DOM is inaccessible.
+		const frameWindow = iframeElement.contentWindow;
+		const frameDocument = iframeElement.contentDocument;
+		if (!frameWindow || !frameDocument) return;
+		frameDocument.addEventListener(
 			'click',
-			function (e) {
-				const target = e.target.closest('a');
-				if (target && target.href) {
-					e.preventDefault();
-					const url = new URL(target.href, iframeElement.baseURI);
-					if (url.origin === window.location.origin) {
-						iframeElement.contentWindow.history.pushState(
-							null,
-							'',
-							url.pathname + url.search + url.hash
-						);
-					} else {
-						console.info('External navigation blocked:', url.href);
-					}
+			(event) => {
+				const target = (event.target as Element)?.closest<HTMLAnchorElement>('a[href]');
+				if (!target) return;
+				event.preventDefault();
+				const url = new URL(target.href, iframeElement.baseURI);
+				if (url.origin === window.location.origin) {
+					frameWindow.history.pushState(null, '', url.pathname + url.search + url.hash);
+				} else {
+					console.info('External navigation blocked:', url.href);
 				}
 			},
 			true
 		);
-
-		// Cancel drag when hovering over iframe
-		iframeElement.contentWindow.addEventListener('mouseenter', function (e) {
-			e.preventDefault();
-			iframeElement.contentWindow.addEventListener('dragstart', (event) => {
-				event.preventDefault();
-			});
-		});
-	};
-
-	const showFullScreen = async () => {
-		if (getArtifactFullscreenMode() === 'app') {
-			appFullscreen = !appFullscreen;
-			setArtifactAppFullscreenChrome(appFullscreen);
-			if (appFullscreen) showSidebar.set(false);
-			return;
-		}
-
-		try {
-			await requestArtifactIframeFullscreen(iframeElement);
-		} catch {
-			toast.error($i18n.t(ARTIFACT_FULLSCREEN_UNAVAILABLE_MESSAGE));
-		}
+		frameDocument.addEventListener('dragstart', (event) => event.preventDefault());
 	};
 
 	// A preview lives only in its chat. Saved, it has its own page, versions and data.
@@ -131,6 +102,7 @@
 			});
 			if (folder) void refreshFolderChatLists(folder.id);
 			const href = `/artifacts/${artifact.id}`;
+			fullscreenSurface?.exit();
 			if (appLayout?.openPageTab) appLayout.openPageTab({ href, label: artifact.title });
 			else goto(href);
 		} catch (e) {
@@ -156,150 +128,122 @@
 	};
 </script>
 
-<div class:artifact-app-fullscreen={appFullscreen} class="w-full h-full relative flex flex-col">
-	<div class="w-full min-h-0 flex flex-col flex-1 relative">
-		{#if contents.length > 0}
-			<div
-				class="pointer-events-auto z-20 shrink-0 flex items-center justify-between gap-2 px-2 pb-1.5"
-			>
-				<div class="flex min-w-0 items-center gap-0.5" dir="ltr">
-					<button
-						aria-label={$i18n.t('Previous version')}
-						class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 disabled:text-base-200 dark:text-base-500 dark:hover:text-base-300 dark:disabled:text-base-700"
-						on:click={() => navigateContent('prev')}
-						disabled={selectedContentIdx === 0}
-						><Icon name="chevron-left" class="size-2.75" strokeWidth={1.5} /></button
-					>
-					<span class="truncate text-xs text-base-500 dark:text-base-400">
-						{$i18n.t('Version {{selectedVersion}} of {{totalVersions}}', {
-							selectedVersion: selectedContentIdx + 1,
-							totalVersions: contents.length
-						})}
-					</span>
-					<button
-						aria-label={$i18n.t('Next version')}
-						class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 disabled:text-base-200 dark:text-base-500 dark:hover:text-base-300 dark:disabled:text-base-700"
-						on:click={() => navigateContent('next')}
-						disabled={selectedContentIdx === contents.length - 1}
-						><Icon name="chevron-right" class="size-2.75" strokeWidth={1.5} /></button
-					>
-				</div>
-				<div class="flex shrink-0 items-center gap-0.5">
-					{#if $canUseArtifacts && contents[selectedContentIdx].type === 'iframe'}
+<ArtifactFullscreen
+	bind:this={fullscreenSurface}
+	{active}
+	enabled={contents[selectedContentIdx]?.type === 'iframe'}
+>
+	{#snippet children(fullscreenButton)}
+		<div class="w-full min-h-0 flex flex-col flex-1 relative">
+			{#if contents.length > 0}
+				<div
+					class="pointer-events-auto z-20 shrink-0 flex items-center justify-between gap-2 px-2 pb-1.5"
+				>
+					<div class="flex min-w-0 items-center gap-0.5" dir="ltr">
 						<button
-							type="button"
-							class="px-1 text-xs text-base-400 transition-colors duration-100 hover:text-base-600 disabled:opacity-50 dark:text-base-500 dark:hover:text-base-300"
-							disabled={saving}
-							on:click={saveArtifact}>{$i18n.t('Save')}</button
+							aria-label={$i18n.t('Previous version')}
+							class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 disabled:text-base-200 dark:text-base-500 dark:hover:text-base-300 dark:disabled:text-base-700"
+							on:click={() => navigateContent('prev')}
+							disabled={selectedContentIdx === 0}
+							><Icon name="chevron-left" class="size-2.75" strokeWidth={1.5} /></button
 						>
-					{/if}
-					<Tooltip content={copied ? $i18n.t('Copied') : $i18n.t('Copy')}>
+						<span class="truncate text-xs text-base-500 dark:text-base-400">
+							{$i18n.t('Version {{selectedVersion}} of {{totalVersions}}', {
+								selectedVersion: selectedContentIdx + 1,
+								totalVersions: contents.length
+							})}
+						</span>
 						<button
-							aria-label={copied ? $i18n.t('Copied') : $i18n.t('Copy')}
-							class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
-							on:click={() => {
-								copyToClipboard(contents[selectedContentIdx].content);
-								copied = true;
-								setTimeout(() => {
-									copied = false;
-								}, 2000);
-							}}
-							><Icon name={copied ? 'check' : 'copy'} class="size-2.75" strokeWidth={1.4} /></button
+							aria-label={$i18n.t('Next version')}
+							class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 disabled:text-base-200 dark:text-base-500 dark:hover:text-base-300 dark:disabled:text-base-700"
+							on:click={() => navigateContent('next')}
+							disabled={selectedContentIdx === contents.length - 1}
+							><Icon name="chevron-right" class="size-2.75" strokeWidth={1.5} /></button
 						>
-					</Tooltip>
-					<Tooltip content={$i18n.t('Download')}>
-						<button
-							aria-label={$i18n.t('Download')}
-							class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
-							on:click={downloadPreview}
-							><Icon name="download" class="size-2.75" strokeWidth={1.4} /></button
-						>
-					</Tooltip>
-					{#if contents[selectedContentIdx].type === 'iframe'}
-						<Tooltip content={$i18n.t(appFullscreen ? 'Exit full screen' : 'Open in full screen')}>
+					</div>
+					<div class="flex shrink-0 items-center gap-0.5">
+						{#if $canUseArtifacts && contents[selectedContentIdx].type === 'iframe'}
 							<button
-								aria-label={$i18n.t(appFullscreen ? 'Exit full screen' : 'Open in full screen')}
-								aria-pressed={appFullscreen}
+								type="button"
+								class="px-1 text-xs text-base-400 transition-colors duration-100 hover:text-base-600 disabled:opacity-50 dark:text-base-500 dark:hover:text-base-300"
+								disabled={saving}
+								on:click={saveArtifact}>{$i18n.t('Save')}</button
+							>
+						{/if}
+						<Tooltip content={copied ? $i18n.t('Copied') : $i18n.t('Copy')}>
+							<button
+								aria-label={copied ? $i18n.t('Copied') : $i18n.t('Copy')}
 								class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
-								on:click={showFullScreen}
-								><Icon name="expand" class="size-2.75" strokeWidth={1.4} /></button
+								on:click={() => {
+									copyToClipboard(contents[selectedContentIdx].content);
+									copied = true;
+									setTimeout(() => {
+										copied = false;
+									}, 2000);
+								}}
+								><Icon
+									name={copied ? 'check' : 'copy'}
+									class="size-2.75"
+									strokeWidth={1.4}
+								/></button
 							>
 						</Tooltip>
+						<Tooltip content={$i18n.t('Download')}>
+							<button
+								aria-label={$i18n.t('Download')}
+								class="flex h-5 w-5 items-center justify-center rounded text-base-400 transition-colors duration-100 hover:text-base-600 dark:text-base-500 dark:hover:text-base-300"
+								on:click={downloadPreview}
+								><Icon name="download" class="size-2.75" strokeWidth={1.4} /></button
+							>
+						</Tooltip>
+						{@render fullscreenButton()}
+					</div>
+				</div>
+			{/if}
+
+			{#if overlay}
+				<div class=" absolute top-0 start-0 end-0 bottom-0 z-10"></div>
+			{/if}
+
+			<div class="flex-1 w-full min-h-0 bg-base-0 dark:bg-base-850">
+				<div class=" h-full flex flex-col">
+					{#if contents.length > 0}
+						<div class="max-w-full w-full h-full">
+							{#if contents[selectedContentIdx].type === 'iframe'}
+								<iframe
+									bind:this={iframeElement}
+									title={$i18n.t('Content')}
+									srcdoc={injectCsp(
+										contents[selectedContentIdx].content,
+										$config?.ui?.iframe_csp ?? ''
+									)}
+									class="w-full border-0 h-full rounded-none"
+									allow="fullscreen"
+									sandbox="{($settings?.iframeSandboxAllowScripts ?? true)
+										? 'allow-scripts'
+										: ''}{($settings?.iframeSandboxAllowDownloads ?? true)
+										? ' allow-downloads'
+										: ''}{($settings?.iframeSandboxAllowForms ?? true)
+										? ' allow-forms'
+										: ''}{($settings?.iframeSandboxAllowSameOrigin ?? false)
+										? ' allow-same-origin'
+										: ''}"
+									on:load={iframeLoadHandler}
+								></iframe>
+							{:else if contents[selectedContentIdx].type === 'svg'}
+								<SvgPanZoom
+									className=" w-full h-full max-h-full overflow-hidden"
+									svg={contents[selectedContentIdx].content}
+								/>
+							{/if}
+						</div>
+					{:else}
+						<div class="m-auto p-6 text-center font-normal text-xs text-base-900 dark:text-base-0">
+							{$i18n.t('No HTML, CSS, or JavaScript content found.')}
+						</div>
 					{/if}
 				</div>
 			</div>
-		{/if}
-
-		{#if overlay}
-			<div class=" absolute top-0 start-0 end-0 bottom-0 z-10"></div>
-		{/if}
-
-		<div class="flex-1 w-full min-h-0 bg-base-0 dark:bg-base-850">
-			<div class=" h-full flex flex-col">
-				{#if contents.length > 0}
-					<div class="max-w-full w-full h-full">
-						{#if contents[selectedContentIdx].type === 'iframe'}
-							<iframe
-								bind:this={iframeElement}
-								title={$i18n.t('Content')}
-								srcdoc={injectCsp(
-									contents[selectedContentIdx].content,
-									$config?.ui?.iframe_csp ?? ''
-								)}
-								class="w-full border-0 h-full rounded-none"
-								allow="fullscreen"
-								allowfullscreen
-								sandbox="{($settings?.iframeSandboxAllowScripts ?? true)
-									? 'allow-scripts'
-									: ''}{($settings?.iframeSandboxAllowDownloads ?? true)
-									? ' allow-downloads'
-									: ''}{($settings?.iframeSandboxAllowForms ?? true)
-									? ' allow-forms'
-									: ''}{($settings?.iframeSandboxAllowSameOrigin ?? false)
-									? ' allow-same-origin'
-									: ''}"
-								on:load={iframeLoadHandler}
-							></iframe>
-						{:else if contents[selectedContentIdx].type === 'svg'}
-							<SvgPanZoom
-								className=" w-full h-full max-h-full overflow-hidden"
-								svg={contents[selectedContentIdx].content}
-							/>
-						{/if}
-					</div>
-				{:else}
-					<div class="m-auto p-6 text-center font-normal text-xs text-base-900 dark:text-base-0">
-						{$i18n.t('No HTML, CSS, or JavaScript content found.')}
-					</div>
-				{/if}
-			</div>
 		</div>
-	</div>
-</div>
-
-<style>
-	:global(body.artifact-app-fullscreen-active) {
-		overflow: hidden;
-	}
-
-	:global(body.artifact-app-fullscreen-active #sidebar),
-	:global(body.artifact-app-fullscreen-active #controls-resizer) {
-		display: none !important;
-	}
-
-	.artifact-app-fullscreen {
-		position: fixed;
-		inset: 0;
-		z-index: 100;
-		width: 100vw;
-		height: 100vh;
-		height: 100dvh;
-		padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-			env(safe-area-inset-left);
-		background: var(--color-base-0);
-	}
-
-	:global(.dark) .artifact-app-fullscreen {
-		background: var(--color-base-850);
-	}
-</style>
+	{/snippet}
+</ArtifactFullscreen>

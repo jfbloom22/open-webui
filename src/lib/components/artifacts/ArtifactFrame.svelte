@@ -72,15 +72,9 @@
 	});
 	$: hasWidgetPage = !!artifact.data.files?.some((file) => file.path === 'widget.html');
 
-	// Both nested frames must keep the app origin for same-origin pages to pass frame-ancestors 'self'.
-	// This opt-in weakens sandbox isolation when scripts are enabled.
-	$: allowSameOrigin = $settings?.iframeSandboxAllowSameOrigin ?? false;
-	const sandboxOf = (view: ArtifactView, allowSameOrigin: boolean) =>
-		getArtifactSandbox(view.closed, allowSameOrigin);
-
 	// The page has no origin of its own and runs inside this wrapper. A page's policy can't stop it from
 	// navigating itself, which would carry what it read to another site; the frame around it can.
-	const wrap = (view: ArtifactView, allowSameOrigin: boolean) => {
+	const wrap = (view: ArtifactView) => {
 		const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 		const base = new URL(view.path, window.location.href).href;
 		const page = widget && hasWidgetPage ? 'widget.html' : '';
@@ -91,7 +85,7 @@
 			artifact.title
 		)}" src="${escape(
 			`${base}${page}?${new URLSearchParams(getContextOfPage())}`
-		)}" sandbox="${sandboxOf(view, allowSameOrigin)}" referrerpolicy="no-referrer" allow="fullscreen"></iframe>`;
+		)}" sandbox="${getArtifactSandbox(view.closed).content}" referrerpolicy="no-referrer" allow="fullscreen"></iframe>`;
 	};
 
 	let opening = 0;
@@ -347,8 +341,8 @@
 					? 'h-full w-full'
 					: 'h-[200%] w-[200%] origin-top-left scale-50 rounded-[2rem] bg-base-0 rtl:origin-top-right'}"
 			style={widget ? 'color-scheme: light' : ''}
-			sandbox={sandboxOf(view, allowSameOrigin)}
-			srcdoc={wrap(view, allowSameOrigin)}
+			sandbox={getArtifactSandbox(view.closed).wrapper}
+			srcdoc={wrap(view)}
 			referrerpolicy="no-referrer"
 			allow="fullscreen"
 		></iframe>

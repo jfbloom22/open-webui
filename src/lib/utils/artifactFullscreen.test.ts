@@ -1,25 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-	ARTIFACT_APP_FULLSCREEN_BODY_CLASS,
-	getArtifactFullscreenMode,
+	exitArtifactFullscreen,
+	getFullscreenElement,
 	isStandaloneWebApp,
-	requestArtifactIframeFullscreen,
-	setArtifactAppFullscreenChrome,
-	type FullscreenIframe
+	requestArtifactFullscreen,
+	type FullscreenElement
 } from './artifactFullscreen';
 
-const mockWindow = (options: { standalone?: boolean; displayModeStandalone?: boolean }): Window => {
-	const mediaQueryList = {
-		matches: options.displayModeStandalone ?? false
-	};
-	return {
+const mockWindow = (options: { standalone?: boolean; displayModeStandalone?: boolean }): Window =>
+	({
 		navigator: { standalone: options.standalone },
-		matchMedia: vi.fn(() => mediaQueryList)
-	} as unknown as Window;
-};
+		matchMedia: vi.fn(() => ({ matches: options.displayModeStandalone ?? false }))
+	}) as unknown as Window;
 
 describe('isStandaloneWebApp', () => {
-	it('returns false when window is undefined', () => {
+	it('returns false when window is unavailable', () => {
 		expect(isStandaloneWebApp(undefined)).toBe(false);
 	});
 
@@ -36,64 +31,45 @@ describe('isStandaloneWebApp', () => {
 	});
 });
 
-describe('getArtifactFullscreenMode', () => {
-	it('uses app-level fullscreen in standalone web apps', () => {
-		expect(getArtifactFullscreenMode(mockWindow({ standalone: true }))).toBe('app');
-	});
-
-	it('uses element fullscreen outside standalone web apps', () => {
-		expect(getArtifactFullscreenMode(mockWindow({}))).toBe('element');
-	});
-});
-
-describe('setArtifactAppFullscreenChrome', () => {
-	it('toggles the body class used to hide sidebar chrome', () => {
-		const toggle = vi.fn();
-		const doc = { body: { classList: { toggle } } } as unknown as Document;
-
-		setArtifactAppFullscreenChrome(true, doc);
-		expect(toggle).toHaveBeenCalledWith(ARTIFACT_APP_FULLSCREEN_BODY_CLASS, true);
-
-		setArtifactAppFullscreenChrome(false, doc);
-		expect(toggle).toHaveBeenCalledWith(ARTIFACT_APP_FULLSCREEN_BODY_CLASS, false);
-	});
-
-	it('no-ops when document is unavailable', () => {
-		expect(() => setArtifactAppFullscreenChrome(true, undefined)).not.toThrow();
-	});
-});
-
-describe('requestArtifactIframeFullscreen', () => {
+describe('native artifact fullscreen', () => {
 	it('prefers the standard Fullscreen API', async () => {
 		const requestFullscreen = vi.fn().mockResolvedValue(undefined);
-		const iframe = { requestFullscreen } as unknown as FullscreenIframe;
-
-		await requestArtifactIframeFullscreen(iframe);
-
+		const webkitRequestFullscreen = vi.fn();
+		await requestArtifactFullscreen({
+			requestFullscreen,
+			webkitRequestFullscreen
+		} as unknown as FullscreenElement);
 		expect(requestFullscreen).toHaveBeenCalledOnce();
+		expect(webkitRequestFullscreen).not.toHaveBeenCalled();
 	});
 
-	it('falls back to webkitRequestFullscreen', async () => {
+	it('falls back to WebKit fullscreen', async () => {
 		const webkitRequestFullscreen = vi.fn().mockResolvedValue(undefined);
-		const iframe = { webkitRequestFullscreen } as unknown as FullscreenIframe;
-
-		await requestArtifactIframeFullscreen(iframe);
-
+		await requestArtifactFullscreen({ webkitRequestFullscreen } as unknown as FullscreenElement);
 		expect(webkitRequestFullscreen).toHaveBeenCalledOnce();
 	});
 
-	it('falls back to msRequestFullscreen', async () => {
-		const msRequestFullscreen = vi.fn().mockResolvedValue(undefined);
-		const iframe = { msRequestFullscreen } as unknown as FullscreenIframe;
-
-		await requestArtifactIframeFullscreen(iframe);
-
-		expect(msRequestFullscreen).toHaveBeenCalledOnce();
-	});
-
 	it('throws when no fullscreen API is available', async () => {
-		await expect(requestArtifactIframeFullscreen({} as FullscreenIframe)).rejects.toThrow(
+		await expect(requestArtifactFullscreen({} as FullscreenElement)).rejects.toThrow(
 			'Fullscreen API is unavailable'
 		);
+	});
+
+	it('reads and exits standard fullscreen', async () => {
+		const fullscreenElement = {} as Element;
+		const exitFullscreen = vi.fn().mockResolvedValue(undefined);
+		const doc = { fullscreenElement, exitFullscreen } as unknown as Document;
+		expect(getFullscreenElement(doc)).toBe(fullscreenElement);
+		await exitArtifactFullscreen(doc);
+		expect(exitFullscreen).toHaveBeenCalledOnce();
+	});
+
+	it('reads and exits WebKit fullscreen', async () => {
+		const webkitFullscreenElement = {} as Element;
+		const webkitExitFullscreen = vi.fn().mockResolvedValue(undefined);
+		const doc = { webkitFullscreenElement, webkitExitFullscreen } as unknown as Document;
+		expect(getFullscreenElement(doc)).toBe(webkitFullscreenElement);
+		await exitArtifactFullscreen(doc);
+		expect(webkitExitFullscreen).toHaveBeenCalledOnce();
 	});
 });
