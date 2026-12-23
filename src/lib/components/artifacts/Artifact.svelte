@@ -219,6 +219,7 @@
 
 <div class="flex h-full w-full flex-col">
 	{#if artifact}
+		{@const currentArtifact = artifact}
 		{#if !pageTab}
 			<div class="flex h-10 shrink-0 items-center gap-1 px-2.5">
 				{#if $mobile && !pageTab}
@@ -285,7 +286,11 @@
 						{@render fullscreenButton()}
 					</div>
 					<div class="min-h-0 flex-1">
-						<ArtifactFrame bind:this={frame} {artifact} versionId={selectedVersion?.id ?? null} />
+						<ArtifactFrame
+							bind:this={frame}
+							artifact={currentArtifact}
+							versionId={selectedVersion?.id ?? null}
+						/>
 					</div>
 				{/snippet}
 			</ArtifactFullscreen>
