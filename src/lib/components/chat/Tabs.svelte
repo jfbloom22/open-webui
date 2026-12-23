@@ -2482,6 +2482,7 @@
 				{:else if tab.kind === 'preview'}
 					{@const source = tabs.tabs.find((item) => item.id === tab.sourceTabId)}
 					<Preview
+						active={visibleTabIds.has(tab.id)}
 						overlay={isDragging}
 						previews={getPreviewsStore(tab.sourceTabId)}
 						selection={previewSelections[tab.id] ?? null}

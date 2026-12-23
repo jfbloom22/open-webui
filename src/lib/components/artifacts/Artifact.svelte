@@ -42,12 +42,13 @@
 	import HomeIcon from '$lib/components/icons/Home.svelte';
 	import SidebarIcon from '$lib/components/icons/Sidebar.svelte';
 	import ArtifactFrame from './ArtifactFrame.svelte';
+	import ArtifactFullscreen from './ArtifactFullscreen.svelte';
 	import ArtifactHistory from './ArtifactHistory.svelte';
 
 	export let id: string;
 
 	const i18n: typeof i18nType = getContext('i18n');
-	const { goto, tab: pageTab } = getPageContext();
+	const { goto, tab: pageTab, active } = getPageContext();
 
 	const iconButton =
 		'relative flex size-6.5 shrink-0 items-center justify-center rounded-full border border-base-100 bg-base-50/60 text-base-500 transition-colors hover:bg-base-100 hover:text-base-900 aria-expanded:bg-base-100 aria-expanded:text-base-900 dark:border-base-850 dark:bg-base-850/50 dark:text-base-400 dark:hover:bg-base-850 dark:hover:text-base-0 dark:aria-expanded:bg-base-850 dark:aria-expanded:text-base-0';
@@ -218,6 +219,7 @@
 
 <div class="flex h-full w-full flex-col">
 	{#if artifact}
+		{@const currentArtifact = artifact}
 		{#if !pageTab}
 			<div class="flex h-10 shrink-0 items-center gap-1 px-2.5">
 				{#if $mobile && !pageTab}
@@ -278,7 +280,20 @@
 		{/if}
 
 		<div class="min-h-0 flex-1">
-			<ArtifactFrame bind:this={frame} {artifact} versionId={selectedVersion?.id ?? null} />
+			<ArtifactFullscreen active={$active}>
+				{#snippet children(fullscreenButton)}
+					<div class="flex shrink-0 justify-end px-2 pb-1.5">
+						{@render fullscreenButton()}
+					</div>
+					<div class="min-h-0 flex-1">
+						<ArtifactFrame
+							bind:this={frame}
+							artifact={currentArtifact}
+							versionId={selectedVersion?.id ?? null}
+						/>
+					</div>
+				{/snippet}
+			</ArtifactFullscreen>
 		</div>
 	{:else if error}
 		<div class="p-4 text-sm text-base-500">{error}</div>
