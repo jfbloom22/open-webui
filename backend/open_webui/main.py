@@ -655,6 +655,10 @@ if ENABLE_OTEL:
 
     setup_opentelemetry(app=app, db_engine=engine)
 
+from open_webui.utils.sentry_monitoring import init_openwebui_sentry
+
+init_openwebui_sentry()
+
 
 # Ollama
 

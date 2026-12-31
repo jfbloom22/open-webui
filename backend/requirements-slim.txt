@@ -98,3 +98,6 @@ opentelemetry-instrumentation-logging==0.66b2
 opentelemetry-instrumentation-httpx==0.66b2
 opentelemetry-instrumentation-aiohttp-client==0.66b2
 opentelemetry-instrumentation-system-metrics==0.66b2
+
+## Error monitoring (GlitchTip / Sentry protocol)
+sentry-sdk==3.1.0
