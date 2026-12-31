@@ -1344,3 +1344,8 @@ OTEL_METRICS_OTLP_SPAN_EXPORTER = os.getenv(
 OTEL_LOGS_OTLP_SPAN_EXPORTER = os.getenv(
     'OTEL_LOGS_OTLP_SPAN_EXPORTER', OTEL_OTLP_SPAN_EXPORTER
 ).lower()  # grpc or http
+
+# GlitchTip / Sentry-compatible error monitoring. Empty DSN leaves reporting off.
+SENTRY_DSN = os.getenv('SENTRY_DSN', '').strip()
+SENTRY_ENVIRONMENT = os.getenv('SENTRY_ENVIRONMENT', '').strip()
+SENTRY_RELEASE = os.getenv('SENTRY_RELEASE', '').strip()
