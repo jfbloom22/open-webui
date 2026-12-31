@@ -1272,6 +1272,12 @@
   "url": "https://pypi.org/project/sentencepiece/"
  },
  {
+  "name": "sentry-sdk",
+  "version": "3.1.0",
+  "license": "MIT",
+  "url": "https://pypi.org/project/sentry-sdk/"
+ },
+ {
   "name": "setuptools",
   "version": "84.2.1",
   "license": "MIT",
